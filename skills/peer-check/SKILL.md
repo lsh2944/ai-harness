@@ -1,8 +1,8 @@
 ---
 name: peer-check
-description: 작성 AI와 다른 검토 AI로 일본어 업무 문서 문체(ja-review)나 리서치 사실(fact-check)을 교차 확인한다. 검토 AI는 다른 채팅 AI 웹 앱(붙여넣기 중계) 또는 맥락을 공유하지 않는 새 에이전트. 수동 호출 전용.
+description: 작성 AI와 다른 검토 AI로 일본어 업무 문서 문체(ja-review), 리서치 사실(fact-check), 한·영·일 번역(translate)을 교차 확인한다. 검토 AI는 다른 채팅 AI 웹 앱(붙여넣기 중계) 또는 맥락을 공유하지 않는 새 에이전트. 수동 호출 전용.
 disable-model-invocation: true
-argument-hint: "<ja-review | fact-check> <파일 경로 | 작성 요청 문장> --reviewer <web | self> [--word 검출어 ...]"
+argument-hint: "<ja-review | fact-check | translate> <파일 경로 | 작성 요청 문장> --reviewer <web | self> [--from ko|en|ja --to ko|en|ja] [--translation 번역본] [--word 검출어 ...]"
 ---
 
 # peer-check — 작성/검토 분리 교차 확인
@@ -15,8 +15,10 @@ argument-hint: "<ja-review | fact-check> <파일 경로 | 작성 요청 문장> 
 
 | 인자 | 값 | 빠졌거나 모호할 때 |
 | --- | --- | --- |
-| 모드(첫 인자) | `ja-review` 일본어 업무 문서 문체 교정 / `fact-check` 리서치 사실 검증 | "ja-review / fact-check 중 무엇인가요?"라고 묻는다. 요청 문장에서 추측하지 않는다 |
-| 대상 | 존재하는 파일 경로 → 그 파일을 검토. 그 밖의 문장 → 작성부터 시작 | 경로처럼 보이는데 파일이 없으면 묻는다 |
+| 모드(첫 인자) | `ja-review` 일본어 업무 문서 문체 교정 / `fact-check` 리서치 사실 검증 / `translate` 번역과 번역 검토 | "ja-review / fact-check / translate 중 무엇인가요?"라고 묻는다. 요청 문장에서 추측하지 않는다 |
+| 대상 | 존재하는 파일 경로 → 그 파일을 검토(translate는 번역할 원문). 그 밖의 문장 → 작성부터 시작(translate는 그 문장이 원문) | 경로처럼 보이는데 파일이 없으면 묻는다 |
+| `--from` `--to` | translate 전용. `ko` `en` `ja` 중 하나씩, 서로 달라야 한다 | 둘 다 필수. 빠지면 묻는다. 원문 언어를 자동 감지하지 않는다. 목록 밖 언어는 지원하지 않는다고 알리고 멈춘다 |
+| `--translation` | translate 전용. 이미 있는 번역본 파일 → 번역을 건너뛰고 검토만 | 선택 |
 | `--reviewer` | `web` 다른 채팅 AI 웹 앱에 사용자가 붙여넣기 / `self` 맥락을 공유하지 않는 새 에이전트 | 묻는다. 자동으로 `self`로 대체하지 않는다 |
 | `--word` | 송신 전 검사에 추가할 단어(회사명·사내 시스템명 등). 반복 가능 | 선택. `web`일 때 업무 문서면 추가할 단어가 있는지 한 번 묻는다 |
 
@@ -28,7 +30,9 @@ argument-hint: "<ja-review | fact-check> <파일 경로 | 작성 요청 문장> 
 
 | 파일 | 내용 |
 | --- | --- |
-| `source.md` | ja-review 검토 대상 원문 / fact-check 보고서 |
+| `source.md` | ja-review 검토 대상 원문 / fact-check 보고서 / translate 원문 |
+| `translation.md` | translate 번역문(실행 엔진 번역 또는 `--translation` 사본) |
+| `pairs.md` | translate 문단 번호 대역(`validate.py align` 출력) |
 | `claims.json` | fact-check 주장 목록 `{"claims": [{"id": "C1", "claim": "..."}]}`. 검토 엔진에 넘기는 내용은 이것뿐 |
 | `claim_sources.json` | fact-check 작성 쪽 출처 대응표 `{"C1": ["https://..."]}`. **로컬 전용**, 검토 엔진에 넘기지 않는다. 보고서에 출처가 없으면 빈 배열 |
 | `packet.md` | 검토 엔진에 넘길 검토용 블록(자리 채운 완성본) |
@@ -36,7 +40,7 @@ argument-hint: "<ja-review | fact-check> <파일 경로 | 작성 요청 문장> 
 
 ## 2. 작성 단계
 
-템플릿: ja-review는 [templates/ja-review.md](templates/ja-review.md), fact-check는 [templates/fact-check.md](templates/fact-check.md). 선택한 모드의 템플릿만 읽는다.
+템플릿: ja-review는 [templates/ja-review.md](templates/ja-review.md), fact-check는 [templates/fact-check.md](templates/fact-check.md), translate는 [templates/translate.md](templates/translate.md). 선택한 모드의 템플릿만 읽는다.
 
 - **ja-review**
   - 대상이 파일이면 그대로 `source.md`로 복사한다. 작성 요청이면 실행 엔진이 템플릿 작성용 블록의 규칙대로 초안을 쓴다.
@@ -45,10 +49,21 @@ argument-hint: "<ja-review | fact-check> <파일 경로 | 작성 요청 문장> 
   - 대상이 작성 요청이면 실행 엔진이 작성용 블록의 규칙대로 조사·작성하고 주장 목록을 만든다. 파일이면 주장 추출 블록의 규칙대로 주장을 뽑는다.
   - `claims.json`과 `claim_sources.json`(보고서에 붙은 출처를 주장별로 대응)을 만든 뒤 주장 목록을 사용자에게 보여 준다. 빠진 주장·검증할 필요 없는 주장이 있으면 이때 고친다.
   - 검토 엔진에는 주장 목록만 넘긴다. 보고서 본문과 작성 쪽 출처는 넘기지 않는다.
+- **translate**
+  - 원문을 `source.md`로 둔다. `--translation`이 있으면 그 사본을 `translation.md`로 두고, 없으면 실행 엔진이 템플릿 번역용 블록의 규칙(문단 구조 유지, 코드·URL 보존, 도착 언어별 문체 기준)대로 번역해 `translation.md`에 쓴다.
+  - 대역을 만들고 구조를 검사한다.
+
+    ```bash
+    {{PY}} "{{SKILL_DIR}}/scripts/validate.py" align <작업 폴더>/source.md <작업 폴더>/translation.md --out <작업 폴더>/pairs.md
+    ```
+
+    종료 코드 2(문단 수 불일치·코드/URL 변경)면 실행 엔진이 번역한 경우 번역을 고쳐 다시 검사한다. 같은 오류로 두 번 실패하면 반복하지 말고 사용자에게 묻는다. `--translation`으로 받은 번역본이면 고치지 말고 오류를 보여 준 뒤 사용자에게 고르게 한다(실행 엔진이 구조만 맞춰 수정 / 그대로 중단).
+  - 검사기는 ```·~~~ 펜스 코드와 인라인 코드·URL만 보호 대상으로 인식한다. 코드 블록은 줄 끝 공백·공통 들여쓰기 차이만 무시한다.
+  - 문서가 길어 3절에서 패킷을 나눌 때는 전체 파일로 만든 `pairs.md`를 `=== P번호 ===` 경계에서 나눈다(번호를 다시 매기지 않는다). 응답 검사는 항상 전체 `source.md`·`translation.md`로 한다.
 
 ## 3. 검토 입력 만들기와 송신 전 검사
 
-1. 검토용 블록의 `<<<...>>>` 자리를 채워 `packet.md`를 만든다(`<<<TERMS>>>`는 사용자가 지정한 용어가 없으면 비운다. `<<<CLAIMS>>>`에는 `claims.json` 내용만 넣는다).
+1. 검토용 블록의 `<<<...>>>` 자리를 채워 `packet.md`를 만든다(`<<<TERMS>>>`는 사용자가 지정한 용어가 없으면 비운다. `<<<CLAIMS>>>`에는 `claims.json` 내용만, `<<<PAIRS>>>`에는 `pairs.md` 내용만 넣는다).
 2. `--reviewer web`이면 송신 전 검사를 실행한다.
 
    ```bash
@@ -74,9 +89,10 @@ argument-hint: "<ja-review | fact-check> <파일 경로 | 작성 요청 문장> 
 ```bash
 {{PY}} "{{SKILL_DIR}}/scripts/validate.py" response <작업 폴더>/response.md --mode ja-review --source <작업 폴더>/source.md
 {{PY}} "{{SKILL_DIR}}/scripts/validate.py" response <작업 폴더>/response.md --mode fact-check --claims <작업 폴더>/claims.json
+{{PY}} "{{SKILL_DIR}}/scripts/validate.py" response <작업 폴더>/response.md --mode translate --source <작업 폴더>/source.md --translation <작업 폴더>/translation.md
 ```
 
-- 종료 코드: 0 = 통과, 2 = 형식 불일치, 1 = 입력·사용법 오류(파일 없음·옵션 오류. 실행 엔진이 명령을 고친다).
+- 종료 코드: 0 = 통과, 2 = 형식 불일치, 1 = 입력·사용법 오류(파일 없음·옵션 오류, translate의 원문·번역 문단 수 불일치. 검토 AI에 재요청하지 않고 실행 엔진이 입력을 고친다).
 - 종료 코드 2면 응답을 짐작으로 해석·보정하지 않는다. 템플릿의 형식 재요청 블록에 오류 목록을 넣어 같은 검토 대화(self는 같은 에이전트)에 다시 요청하고, 새 응답으로 `response.md`를 바꿔 다시 검사한다. self에서 같은 에이전트를 이어 갈 수 없으면 새 에이전트에 `packet.md` 전문과 재요청 블록을 함께 넘긴다.
 - 같은 오류로 두 번 실패하면 반복하지 말고 오류와 함께 사용자에게 진행 방법(직접 수정·검토 생략·중단)을 묻는다.
 
@@ -92,6 +108,14 @@ argument-hint: "<ja-review | fact-check> <파일 경로 | 작성 요청 문장> 
   - 작성 쪽 출처는 `claim_sources.json`에서 가져온다. 양쪽이 일치(작성 쪽 출처와 검토 쪽 confirmed)하면 "일치".
   - `contradicted`·`unsupported`는 실행 엔진이 양쪽 출처 페이지를 직접 열어 확인하고 최종 판정(정정·유지·확인 불가)과 근거를 적는다. 페이지를 열 수 없으면 "확인 불가"로 남기고 추측으로 메우지 않는다.
   - 보고서 수정이 필요하면 정정안을 보여 주고 사용자 확인 뒤 반영한다.
+- **translate**
+  - `meaning_change: false` 항목: 실행 엔진이 원문과 대조해 정말 의미가 그대로인지 다시 본다. 그렇다면 "문체·용어 반영안", 아니면 "의미 변경"으로 옮긴다.
+  - `meaning_change: true` 항목(오역·누락·추가 대부분): 원문을 근거로 실행 엔진의 판단(수용·반려)과 이유를 붙여 항목별로 사용자에게 묻는다.
+  - 반영 위치는 `paragraph` 문단 안에서 `original`을 다시 찾는다. 문단 안에서 0곳이거나 여러 곳이면 후보를 보여 주고 사용자가 고르게 한다. `original`이 빈 omission은 그 문단 안 삽입 위치를 실행 엔진이 제안하고 사용자 확인을 받는다.
+  - 반영안 목록(문체·용어 반영안 + 사용자가 수용한 의미 변경)을 보여 주고 사용자가 확인한 뒤 `translation.md`에 한 번에 반영한다.
+  - 반영 후 `align`을 다시 실행해 문단 구조·코드·URL이 유지되는지 확인한다. 실패하면 원인이 된 항목을 찾아 그 항목만 되돌리고, 되돌린 항목과 이유를 보고한다.
+  - 번역에 남은 【要確認】/【확인 필요】/[TBD] 표시를 목록으로 보여 주고, 사용자가 정리하거나 남기도록 한다.
+  - 최종 번역본은 사용자가 지정한 경로(없으면 묻는다)에 쓴다. 원문 파일은 바꾸지 않는다.
 
 ## 7. 보고
 
@@ -105,12 +129,13 @@ argument-hint: "<ja-review | fact-check> <파일 경로 | 작성 요청 문장> 
 - 구분 기준: 실행과 검토가 다른 회사 모델이면 `교차`(Claude↔ChatGPT·Codex), 같은 회사의 다른 제품이면 `같은 계열`(Codex↔ChatGPT, Claude Code↔Claude 웹), 같은 모델의 새 에이전트면 `단일(서브에이전트)`, 같은 세션이면 `단일(같은 세션)`. 기타 웹 AI는 사용자가 알려 준 회사로 판단하고, 모르면 `구분=미확인`.
 - ja-review: 문체 반영 n건 / 의미 변경(사용자 판단) n건 / 반려 n건, 코드 대조 결과, `overall` 총평.
 - fact-check: 주장별 표(id · 주장 · 작성 쪽 · 검토 쪽 · 최종 판정 · 근거 URL), 확인 불가 목록.
+- translate: 언어 방향, 번역 주체(실행 엔진/`--translation` 제공), 종류별 지적 수와 반영·반려·되돌림 수, 반영 후 `align` 결과, 남은 확인 표시 수, `overall` 총평, 최종 번역본 경로.
 - 송신 전 검사 결과(검출 건수와 사용자 선택), 형식 재요청 횟수.
 - 작업 폴더 경로. 임시 파일 삭제는 사용자가 요청할 때만 한다.
 
 ## 하지 않는 일
 
-- 모드·검토 방식을 추측하거나 다른 방식으로 자동 대체하지 않는다.
+- 모드·검토 방식·번역 언어를 추측하거나 다른 방식으로 자동 대체하지 않는다.
 - 검토 엔진에 작성 과정·실행 엔진 의견·(fact-check) 보고서 본문과 출처를 넘기지 않는다.
 - 브라우저 자동화로 웹 AI를 조작하지 않는다. 붙여넣기는 사용자가 한다.
 - 형식이 틀린 응답을 짐작으로 고쳐 쓰지 않는다.

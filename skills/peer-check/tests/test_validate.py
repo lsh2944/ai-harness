@@ -252,5 +252,187 @@ class ReviewFixRegressionTest(Base):
         self.assertIn('home path', out)
 
 
+SOURCE_DOC = '''# 설치 방법
+
+먼저 `make build` 를 실행합니다. 자세한 내용은 https://example.com/docs 를 보세요.
+
+```bash
+# 빌드한다
+
+make build
+```
+
+설정 파일은 두 개입니다.
+'''
+
+TRANSLATION_DOC = '''# Installation
+
+First, run `make build`. See https://example.com/docs for details.
+
+```bash
+# 빌드한다
+
+make build
+```
+
+There are two configuration files.
+'''
+
+
+class TranslateTest(Base):
+    def setUp(self):
+        super().setUp()
+        self.source = self.write('source.md', SOURCE_DOC)
+        self.translation = self.write('translation.md', TRANSLATION_DOC)
+
+    def item(self, **override):
+        item = {'id': 1, 'paragraph': 'P4', 'source': '설정 파일은 두 개입니다.',
+                'original': 'There are two configuration files.', 'suggestion': 'There are two config files.',
+                'issue': 'style', 'reason': '간결', 'meaning_change': False}
+        item.update(override)
+        return item
+
+    def check(self, items, overall='ok'):
+        path = self.write('r.md', fenced({'mode': 'translate', 'items': items, 'overall': overall}))
+        return self.run_main('response', path, '--mode', 'translate', '--source', self.source,
+                             '--translation', self.translation)
+
+    def test_paragraph_split_keeps_fenced_blank_lines(self):
+        paragraphs = validate.split_paragraphs(SOURCE_DOC)
+        self.assertEqual(len(paragraphs), 4)
+        self.assertIn('make build', paragraphs[2])
+
+    def test_align_writes_numbered_pairs(self):
+        out = self.dir / 'pairs.md'
+        code, stdout, _ = self.run_main('align', self.source, self.translation, '--out', str(out))
+        self.assertEqual(code, 0, stdout)
+        pairs = out.read_text(encoding='utf-8')
+        self.assertIn('=== P4 ===', pairs)
+        self.assertIn('--- 번역 ---\nThere are two configuration files.', pairs)
+
+    def test_align_detects_paragraph_count_mismatch(self):
+        merged = TRANSLATION_DOC.replace('# Installation\n\n', '# Installation\n')
+        path = self.write('t2.md', merged)
+        code, out, _ = self.run_main('align', self.source, path, '--out', str(self.dir / 'p.md'))
+        self.assertEqual(code, 2)
+        self.assertIn('문단 수', out)
+        self.assertFalse((self.dir / 'p.md').exists())
+
+    def test_align_detects_changed_code_inline_and_url(self):
+        changed = (TRANSLATION_DOC.replace('# 빌드한다', '# build')
+                   .replace('`make build`', '`make all`').replace('example.com/docs', 'example.com/en'))
+        path = self.write('t3.md', changed)
+        code, out, _ = self.run_main('align', self.source, path, '--out', str(self.dir / 'p.md'))
+        self.assertEqual(code, 2)
+        for text in ('P3: 코드 블록', 'P2: 인라인 코드', 'P2: URL'):
+            self.assertIn(text, out)
+
+    def test_url_trailing_punctuation_is_ignored(self):
+        src = self.write('s.md', '참고: https://example.com/a.\n')
+        dst = self.write('t.md', 'See https://example.com/a\n')
+        code, out, _ = self.run_main('align', src, dst, '--out', str(self.dir / 'p.md'))
+        self.assertEqual(code, 0, out)
+
+    def test_valid_response(self):
+        omission = self.item(id=2, paragraph='P2', source='자세한 내용은', original='', suggestion='For details, see',
+                             issue='omission', meaning_change=True)
+        addition = self.item(id=3, paragraph='P1', source='', original='Installation', suggestion='',
+                             issue='addition', meaning_change=True)
+        code, out, _ = self.check([self.item(), omission, addition])
+        self.assertEqual(code, 0, out)
+        self.assertIn('지적 3건', out)
+
+    def test_quote_must_be_in_named_paragraph(self):
+        code, out, _ = self.check([self.item(paragraph='P1')])
+        self.assertEqual(code, 2)
+        self.assertIn('P1 원문에 없습니다', out)
+        self.assertIn('P1 번역문에 없습니다', out)
+
+    def test_paragraph_out_of_range_and_bad_fields(self):
+        code, out, _ = self.check([self.item(paragraph='P9', issue='typo', meaning_change='yes', reason=''),
+                                   self.item(id=1, original='')])
+        self.assertEqual(code, 2)
+        for text in ('P1~P4', 'issue', 'meaning_change', '"reason"', '"id"', '"original"'):
+            self.assertIn(text, out)
+
+    def test_unhashable_values_do_not_crash(self):
+        code, out, _ = self.check([self.item(id=[1], issue=['style'], paragraph=['P1'])])
+        self.assertEqual(code, 2, out)
+
+    def align(self, src_text, dst_text):
+        src, dst = self.write('s.md', src_text), self.write('t.md', dst_text)
+        return self.run_main('align', src, dst, '--out', str(self.dir / 'p.md'))
+
+    def test_url_followed_by_particle_is_not_a_mismatch(self):
+        src = 'https://x.example.com/docs에서 확인합니다. https://y.example.com/aを参照。【https://z.example.com/b】\n'
+        dst = 'See https://x.example.com/docs, https://y.example.com/a and https://z.example.com/b.\n'
+        code, out, _ = self.align(src, dst)
+        self.assertEqual(code, 0, out)
+
+    def test_tilde_and_nested_fences(self):
+        src = '~~~\n# 주석\n\nx = 1\n~~~\n\n````text\n```json\n{}\n```\n\n본문\n````\n\n끝\n'
+        same_code = src.replace('끝', 'End')
+        code, out, _ = self.align(src, same_code)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(len(validate.split_paragraphs(src)), 3)
+        changed = same_code.replace('# 주석', '# comment')
+        code, out, _ = self.align(src, changed)
+        self.assertEqual(code, 2)
+        self.assertIn('P1: 코드 블록', out)
+
+    def test_code_trailing_space_and_indent_are_tolerated(self):
+        src = '- 항목\n\n  ```sh\n  make  \n  ```\n'
+        dst = '- Item\n\n```sh\nmake\n```\n'
+        code, out, _ = self.align(src, dst)
+        self.assertEqual(code, 0, out)
+
+    def test_mismatch_reports_first_divergence(self):
+        code, out, _ = self.align('# 제목\n\n본문\n\n- 목록\n', '# Title\n\n- list\n')
+        self.assertEqual(code, 2)
+        self.assertIn('처음 어긋나 보이는 곳: P2', out)
+
+    def test_out_must_not_overwrite_inputs(self):
+        code, _, err = self.run_main('align', self.source, self.translation, '--out', self.translation)
+        self.assertEqual(code, 1)
+        self.assertIn('--out', err)
+        self.assertEqual(Path(self.translation).read_text(encoding='utf-8'), TRANSLATION_DOC)
+
+    def test_bom_is_ignored(self):
+        bom_source = self.write('bom.md', '﻿' + SOURCE_DOC)
+        code, out, _ = self.run_main('align', bom_source, self.translation, '--out', str(self.dir / 'p.md'))
+        self.assertEqual(code, 0, out)
+
+    def test_response_with_mismatched_files_is_input_error(self):
+        short = self.write('short.md', 'Only one paragraph.\n')
+        path = self.write('r.md', fenced({'mode': 'translate', 'items': [self.item()], 'overall': ''}))
+        code, _, err = self.run_main('response', path, '--mode', 'translate', '--source', self.source,
+                                     '--translation', short)
+        self.assertEqual(code, 1)
+        self.assertIn('문단 수', err)
+
+    def test_huge_paragraph_number_does_not_crash(self):
+        code, out, _ = self.check([self.item(paragraph='P' + '9' * 5000)])
+        self.assertEqual(code, 2, out)
+
+    def test_alignment_scales_linearly(self):
+        import time
+        for text in ('`' * 200000, '```\n' * 50000, 'https://a' * 30000, 'text `x` https://e.com/a\n\n' * 20000):
+            start = time.monotonic()
+            validate.check_alignment(text, text)
+            self.assertLess(time.monotonic() - start, 3.0, text[:10])
+
+    def test_translate_requires_both_files(self):
+        path = self.write('r.md', fenced({'mode': 'translate', 'items': [], 'overall': ''}))
+        code, _, err = self.run_main('response', path, '--mode', 'translate', '--source', self.source)
+        self.assertEqual(code, 1)
+        self.assertIn('--translation', err)
+
+    def test_translation_option_rejected_for_other_modes(self):
+        path = self.write('r.md', fenced({'mode': 'ja-review', 'items': [], 'overall': ''}))
+        code, _, err = self.run_main('response', path, '--mode', 'ja-review', '--translation', self.translation)
+        self.assertEqual(code, 1)
+        self.assertIn('--translation', err)
+
+
 if __name__ == '__main__':
     unittest.main()

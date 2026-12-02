@@ -5,7 +5,9 @@
   outbound <file> [--word W ...]          外部 AI に貼り付ける前の機密検査（検出値は伏せて表示）
   response <file> --mode ja-review [--source <原文>]
   response <file> --mode fact-check [--claims <claims.json>]
+  response <file> --mode translate --source <原文> --translation <訳文>
                                           貼り戻された応答の形式検査
+  align <原文> <訳文> --out <file>         translate: 段落数・コード/URL 保存を検査し、段落番号付きの対訳を書く
 
 終了コード: 0 = 問題なし / 2 = 検出あり・形式不正 / 1 = 入力エラー（ファイルなし等）
 """
@@ -13,12 +15,19 @@ import argparse
 import json
 import re
 import sys
+import textwrap
 from pathlib import Path
 
 JA_CATEGORIES = {'style', 'keigo', 'terminology', 'grammar', 'other'}
 VERDICTS = {'confirmed', 'contradicted', 'unsupported'}
+TRANSLATE_ISSUES = {'mistranslation', 'omission', 'addition', 'terminology', 'style'}
 URL = re.compile(r'https?://\S+')
 CLAIM_ID = re.compile(r'C[0-9]+')
+PARAGRAPH_ID = re.compile(r'P[1-9][0-9]{0,8}')
+FENCE_OPEN = re.compile(r'[ \t]*(`{3,}|~{3,})')
+INLINE_CODE = re.compile(r'`[^`\n]+`')
+# 文中の URL は ASCII の URL 文字だけで切る（https://x.com에서・を参照・【】・Markdown の ) > などを含めない）
+TEXT_URL = re.compile(r"https?://[A-Za-z0-9\-._~:/?#@!$&*+,;=%]+")
 
 # 明らかな仮値は検出しない
 EXAMPLE_ACCOUNT_IDS = {'123456789012'}
@@ -213,7 +222,157 @@ def check_fact_check(data, claim_ids=None):
     return errors
 
 
+def walk_fences(lines):
+    """各行に (行, コードブロック内か) を付けて返す。フェンスは ``` / ~~~ の 3 文字以上で、
+    開いたものと同じ文字・同じ長さ以上の行でだけ閉じる（````text の中の ```json を閉じと誤認しない）。"""
+    fence = None
+    for line in lines:
+        match = FENCE_OPEN.match(line)
+        if fence is None and match:
+            fence = match.group(1)
+            yield line, True
+        elif fence is not None:
+            stripped = line.strip()
+            if match and stripped == stripped[0] * len(stripped) and stripped[0] == fence[0] \
+                    and len(stripped) >= len(fence):
+                fence = None
+            yield line, True
+        else:
+            yield line, False
+
+
+def split_paragraphs(text):
+    """空行区切りで段落に分ける。コードブロックの中の空行では分けない（閉じていなければ末尾まで 1 段落）。"""
+    paragraphs, buffer = [], []
+    for line, in_code in walk_fences(text.splitlines()):
+        if not in_code and not line.strip():
+            if buffer:
+                paragraphs.append('\n'.join(buffer))
+                buffer = []
+            continue
+        buffer.append(line)
+    if buffer:
+        paragraphs.append('\n'.join(buffer))
+    return paragraphs
+
+
+def protected_parts(paragraph):
+    """翻訳で変えてはいけない部分: コードブロック（順序どおり）、インラインコードと URL（順不同）。
+    コードブロックは行末の空白と共通の字下げだけ無視して比べる（中身・コメントの変更は検出する）。"""
+    blocks, current, prose = [], None, []
+    for line, in_code in walk_fences(paragraph.splitlines()):
+        if in_code:
+            if current is None:
+                current = []
+            current.append(line.rstrip())
+            continue
+        if current is not None:
+            blocks.append(textwrap.dedent('\n'.join(current)))
+            current = None
+        prose.append(line)
+    if current is not None:
+        blocks.append(textwrap.dedent('\n'.join(current)))
+    rest = '\n'.join(prose)
+    inline = sorted(INLINE_CODE.findall(rest))
+    urls = sorted(m.rstrip('.,;:!?') for m in TEXT_URL.findall(INLINE_CODE.sub('', rest)))
+    return blocks, inline, urls
+
+
+def paragraph_kind(paragraph):
+    """段落の種類（見出し・リスト・表・引用・コード・本文）。段落数がずれた位置の手がかりに使う。"""
+    first = paragraph.lstrip()
+    if FENCE_OPEN.match(paragraph):
+        return 'code'
+    for kind, pattern in (('heading', r'#{1,6}\s'), ('list', r'(?:[-*+]|[0-9]+[.)])\s'),
+                          ('table', r'\|'), ('quote', r'>')):
+        if re.match(pattern, first):
+            return kind
+    return 'text'
+
+
+def check_alignment(source_text, translation_text):
+    """(原文段落, 訳文段落, エラー) を返す。"""
+    source, translation = split_paragraphs(source_text), split_paragraphs(translation_text)
+    errors = []
+    if not source:
+        errors.append('원문이 비어 있습니다.')
+    if len(source) != len(translation):
+        errors.append(f'문단 수가 다릅니다(원문 {len(source)}, 번역 {len(translation)}). '
+                      '번역은 빈 줄로 나뉜 문단 구조를 원문과 같게 유지해야 합니다.')
+        for number, (src, dst) in enumerate(zip(source, translation), 1):
+            if paragraph_kind(src) != paragraph_kind(dst):
+                errors.append(f'처음 어긋나 보이는 곳: P{number} 원문 "{src.splitlines()[0][:40]}" / '
+                              f'번역 "{dst.splitlines()[0][:40]}"')
+                break
+        return source, translation, errors
+    labels = ('코드 블록', '인라인 코드', 'URL')
+    for number, (src, dst) in enumerate(zip(source, translation), 1):
+        for label, a, b in zip(labels, protected_parts(src), protected_parts(dst)):
+            if a != b:
+                errors.append(f'P{number}: {label}가 원문과 다릅니다(코드·URL은 그대로 둬야 합니다).')
+    return source, translation, errors
+
+
+def aligned_text(source, translation):
+    blocks = []
+    for number, (src, dst) in enumerate(zip(source, translation), 1):
+        blocks.append(f'=== P{number} ===\n--- 원문 ---\n{src}\n--- 번역 ---\n{dst}')
+    return '\n\n'.join(blocks) + '\n'
+
+
+def check_translate(data, source, translation):
+    errors = []
+    if not isinstance(data, dict) or data.get('mode') != 'translate':
+        return ['최상위는 "mode": "translate" 를 가진 객체여야 합니다.']
+    items = data.get('items')
+    if not isinstance(items, list):
+        return ['"items" 는 배열이어야 합니다(지적이 없으면 빈 배열).']
+    if not isinstance(data.get('overall'), str):
+        errors.append('"overall" 은 문자열이어야 합니다.')
+    seen = set()
+    source, translation = [normalize(p) for p in source], [normalize(p) for p in translation]
+    for index, item in enumerate(items, 1):
+        where = f'items[{index}]'
+        if not isinstance(item, dict):
+            errors.append(f'{where}: 객체가 아닙니다.')
+            continue
+        item_id = item.get('id')
+        if not isinstance(item_id, int) or isinstance(item_id, bool) or item_id in seen:
+            errors.append(f'{where}: "id" 는 중복 없는 정수여야 합니다.')
+        else:
+            seen.add(item_id)
+        issue = item.get('issue')
+        if not isinstance(issue, str) or issue not in TRANSLATE_ISSUES:
+            errors.append(f'{where}: "issue" 는 {sorted(TRANSLATE_ISSUES)} 중 하나여야 합니다.')
+            issue = None
+        if not isinstance(item.get('reason'), str) or not item['reason'].strip():
+            errors.append(f'{where}: "reason" 는 비어 있지 않은 문자열이어야 합니다.')
+        if not isinstance(item.get('meaning_change'), bool):
+            errors.append(f'{where}: "meaning_change" 는 true/false 여야 합니다.')
+        paragraph = item.get('paragraph')
+        index_ok = isinstance(paragraph, str) and PARAGRAPH_ID.fullmatch(paragraph) \
+            and int(paragraph[1:]) <= len(source)
+        if not index_ok:
+            errors.append(f'{where}: "paragraph" 는 P1~P{len(source)} 중 하나여야 합니다.')
+        # addition は原文に対応がなく、omission は訳文に対応がなく、addition の修正は削除（空）になりうる
+        fields = (('source', issue != 'addition', source), ('original', issue != 'omission', translation),
+                  ('suggestion', issue != 'addition', None))
+        for key, required, paragraphs in fields:
+            value = item.get(key)
+            if not isinstance(value, str) or required and not value.strip():
+                errors.append(f'{where}: "{key}" 는 {"비어 있지 않은 " if required else ""}문자열이어야 합니다.')
+            elif value.strip() and paragraphs is not None and index_ok:
+                if normalize(value) not in paragraphs[int(paragraph[1:]) - 1]:
+                    side = '원문' if key == 'source' else '번역문'
+                    errors.append(f'{where}: "{key}" 가 {paragraph} {side}에 없습니다(인용이 바뀌었거나 다른 문단).')
+    return errors
+
+
 def summarize(mode, data):
+    if mode == 'translate':
+        items = data['items']
+        changed = sum(1 for i in items if i['meaning_change'])
+        return f'OK translate: 지적 {len(items)}건 (의미 변경 {changed}건, 그 외 {len(items) - changed}건)'
     if mode == 'ja-review':
         items = data['items']
         changed = sum(1 for i in items if i['meaning_change'])
@@ -226,7 +385,8 @@ def summarize(mode, data):
 
 
 def read_text(path):
-    return Path(path).read_text(encoding='utf-8')
+    # Windows のメモ帳等が付ける BOM を除く（先頭のフェンス・JSON を正しく読むため）
+    return Path(path).read_text(encoding='utf-8-sig')
 
 
 def main(argv=None):
@@ -240,11 +400,29 @@ def main(argv=None):
     outbound.add_argument('--word', action='append', default=[], help='추가로 검출할 단어(회사명·시스템명 등, 반복 가능)')
     response = sub.add_parser('response', help='붙여넣은 응답의 형식 검사')
     response.add_argument('file')
-    response.add_argument('--mode', required=True, choices=('ja-review', 'fact-check'))
-    response.add_argument('--source', help='ja-review: 검토 대상 원문(인용 일치 확인)')
+    response.add_argument('--mode', required=True, choices=('ja-review', 'fact-check', 'translate'))
+    response.add_argument('--source', help='ja-review·translate: 원문(인용 일치 확인)')
+    response.add_argument('--translation', help='translate: 번역문(인용·문단 확인)')
     response.add_argument('--claims', help='fact-check: 주장 목록 JSON(누락·미지 id 확인)')
+    align = sub.add_parser('align', help='translate: 문단 수·코드/URL 보존 검사와 문단 번호 대역 작성')
+    align.add_argument('source')
+    align.add_argument('translation')
+    align.add_argument('--out', required=True, help='문단 번호를 붙인 대역을 쓸 파일')
     try:
         args = parser.parse_args(argv)
+        if args.command == 'align':
+            out = Path(args.out).resolve()
+            if out in (Path(args.source).resolve(), Path(args.translation).resolve()):
+                raise UsageError('--out 이 원문·번역 파일과 같습니다. 다른 경로를 지정하세요.')
+            source, translation, errors = check_alignment(read_text(args.source), read_text(args.translation))
+            if errors:
+                print(f'INVALID align: {len(errors)}건')
+                for error in errors:
+                    print(f'  - {error}')
+                return 2
+            Path(args.out).write_text(aligned_text(source, translation), encoding='utf-8')
+            print(f'OK align: 문단 {len(source)}개 → {args.out}')
+            return 0
         text = read_text(args.file)
         if args.command == 'outbound':
             findings = scan_outbound(text, args.word)
@@ -255,9 +433,20 @@ def main(argv=None):
             for number, kind, value in findings:
                 print(f'  line {number}: {kind}: {value}')
             return 2
-        if args.mode == 'ja-review' and args.claims or args.mode == 'fact-check' and args.source:
-            raise UsageError('--source 는 ja-review, --claims 는 fact-check 에서만 씁니다.')
+        allowed = {'ja-review': {'source'}, 'fact-check': {'claims'}, 'translate': {'source', 'translation'}}
+        extra = {k for k in ('source', 'translation', 'claims') if getattr(args, k)} - allowed[args.mode]
+        if extra:
+            raise UsageError(f'{args.mode} 에서는 --{", --".join(sorted(extra))} 를 쓸 수 없습니다.')
+        if args.mode == 'translate' and not (args.source and args.translation):
+            raise UsageError('translate 는 --source 와 --translation 이 모두 필요합니다.')
         source = read_text(args.source) if args.source else None
+        translation = read_text(args.translation) if args.translation else None
+        if args.mode == 'translate':
+            source, translation = split_paragraphs(source), split_paragraphs(translation)
+            if len(source) != len(translation):
+                # 応答ではなく入力ファイルの組の問題なので、検討 AI への再要求ではなく入力エラーにする
+                raise UsageError(f'원문({len(source)})과 번역({len(translation)})의 문단 수가 다릅니다. '
+                                 'align을 통과한 같은 파일 쌍을 지정하세요.')
         claim_ids = load_claim_ids(args.claims) if args.claims else None
     except (OSError, ValueError, UsageError) as error:
         print(f'ERROR: {error}', file=sys.stderr)
@@ -268,7 +457,12 @@ def main(argv=None):
     except ValueError as error:
         print(f'INVALID response: {error}')
         return 2
-    errors = check_ja_review(data, source) if args.mode == 'ja-review' else check_fact_check(data, claim_ids)
+    if args.mode == 'translate':
+        errors = check_translate(data, source, translation)
+    elif args.mode == 'ja-review':
+        errors = check_ja_review(data, source)
+    else:
+        errors = check_fact_check(data, claim_ids)
     if errors:
         print(f'INVALID response: {len(errors)}건')
         for error in errors:

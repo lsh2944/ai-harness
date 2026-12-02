@@ -2,7 +2,7 @@
 
 Claude Code·Codex 같은 실행 환경 없이 **채팅 웹 앱(ChatGPT 웹, Claude 웹 등)만** 쓸 수 있을 때 사람이 따라 하는 순서다. 스킬 실행과 같은 템플릿을 쓰므로 결과 형식이 같다.
 
-준비물: 이 폴더의 상위에 있는 `templates/ja-review.md` 또는 `templates/fact-check.md`, 채팅 웹 앱 하나(두 개면 더 좋다). 아래 명령의 `python3`는 Windows에서 `python`(또는 `py -3`)으로 바꾼다.
+준비물: 이 폴더의 상위에 있는 `templates/` 안의 해당 모드 템플릿(`ja-review.md`·`fact-check.md`·`translate.md`), 채팅 웹 앱 하나(두 개면 더 좋다). 아래 명령의 `python3`는 Windows에서 `python`(또는 `py -3`)으로 바꾼다.
 
 ## 독립성을 지키는 규칙
 
@@ -31,6 +31,18 @@ Claude Code·Codex 같은 실행 환경 없이 **채팅 웹 앱(ChatGPT 웹, Cla
    - Python이 있으면: `python3 <peer-check 폴더>/scripts/validate.py response response.md --mode fact-check --claims claims.json`
    - 없으면 템플릿 끝의 체크리스트로 확인한다.
 5. `contradicted`·`unsupported` 항목은 양쪽 출처 페이지를 직접 열어 비교하고 보고서를 고친다.
+
+## translate (한·영·일 번역)
+
+1. 번역본이 없으면: 대화 A에 `templates/translate.md`의 **번역용 블록**을 붙여넣고 `<<<FROM>>>`·`<<<TO>>>`(언어 이름)와 `<<<SOURCE>>>`(원문)를 채운다. 결과를 `translation.md`, 원문을 `source.md`로 저장한다.
+2. 대역 만들기:
+   - Python이 있으면 `python3 <peer-check 폴더>/scripts/validate.py align source.md translation.md --out pairs.md`를 실행한다. 문단 수가 다르거나 코드·URL이 바뀌었다는 오류가 나오면 번역을 고친 뒤 다시 실행한다.
+   - 없으면 원문과 번역을 문단마다 `=== P1 ===` / `--- 원문 ---` / `--- 번역 ---` 형태로 직접 짝지어 `pairs.md`를 만든다.
+3. 대화 B(새 대화)에 **검토용 블록**을 붙여넣고 `<<<PAIRS>>>`에 `pairs.md` 내용을 넣는다.
+4. 응답 확인:
+   - Python이 있으면: `python3 <peer-check 폴더>/scripts/validate.py response response.md --mode translate --source source.md --translation translation.md`
+   - 없으면 템플릿 끝의 체크리스트로 확인한다.
+5. `meaning_change: true` 항목은 원문을 직접 보고 판단한 뒤 번역을 고친다. 고친 뒤 2번의 `align`을 다시 실행해 구조가 유지되는지 확인한다.
 
 ## 붙여넣기 전 검사(Python이 있을 때)
 
