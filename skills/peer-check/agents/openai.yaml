@@ -1,0 +1,6 @@
+interface:
+  display_name: "Peer check"
+  short_description: "Manually cross-check Japanese document style or research facts with a separate reviewer AI"
+  default_prompt: "Use $peer-check only with the mode (ja-review or fact-check), target, and --reviewer (web or self) I specify."
+policy:
+  allow_implicit_invocation: false
