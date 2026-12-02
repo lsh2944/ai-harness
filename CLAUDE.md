@@ -23,6 +23,7 @@
 - **스킬 추가 시 함께 갱신할 곳:** `install/install.py`의 `SKILLS`(빠지면 설치되지 않음, 가드 보호 경로라 승인 창), README의 Layout 표·"Skills" 절·Tests 명령, `.github/workflows/test.yml`의 `suites`(스킬에 `tests/`가 있을 때). 스킬의 `tests/`·`__pycache__`는 배포되지 않는다.
 - **템플릿 변수 충돌:** 설치기는 스킬 안 `.md`·`.yaml`의 `{{대문자_변수}}`를 치환하고, 정의되지 않은 변수가 있으면 설치 전체가 실패한다(`install/install.py` `render`). 프롬프트 템플릿의 자리표시는 `<<<NAME>>>`처럼 다른 표기를 쓴다. 쓸 수 있는 변수 예: `{{PY}}`·`{{SKILL_DIR}}`.
 - **워크플로 파일 push 권한:** `.github/workflows/` 아래 파일을 바꾸는 push는 토큰에 Workflows: Read and write 권한이 따로 필요하다(없으면 "refusing to allow a Personal Access Token ... without `workflow` scope"로 거부). 브라우저 로그인과 무관하며, 권한 추가는 사용자가 한다(2026-12-02 이 Mac 토큰에 추가됨).
+- **Codex CLI를 호출하는 스킬:** cross-check 단일 호출의 안전장치(비활성 `-c` 키, 허용 이벤트, 훅 거부 감시, 신호 처리 `signal_guard`, 프로세스 그룹 정리 `stop_group`(macOS EPERM 처리), 로그·결과 크기 상한)를 빠짐없이 옮기고, 값이 같은지 parity 테스트로 고정한다(peer-check `tests/test_codex_review.py`). `codex exec`의 웹 검색은 기본으로 꺼져 있어 `--search`를 `exec` **앞에** 둬야 켜진다(2026-12-02 peer-check fact-check 실호출로 web_search 이벤트·훅 통과 확인).
 - **검사 스크립트 정규식:** 긴 한 줄 입력에서 앞뒤 가변 길이 반복을 겹치면 처리 시간이 폭발한다(peer-check `validate.py`에서 실제 발생). 길이 상한을 두거나 정규식과 Python 판정을 나누고, 긴 입력 시간 상한 테스트를 함께 둔다.
 
 ## 설치본 반영 안내
