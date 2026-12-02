@@ -18,6 +18,30 @@ Shared working instructions, guard hooks, settings fragments, skills and agents 
 | `apply.sh` / `apply.cmd` | Apply to the installed copy (dry-run summary → `install.py --apply` confirmed by typing `apply`). See "Applying to the installed copy (apply)" below |
 | `.githooks/` | Repository git hooks. `pre-commit` and `commit-msg` (privacy check), `post-commit` (apply reminder after a commit), `post-merge` (apply reminder after a pull) |
 
+## Skills
+
+Each skill is installed for both Claude Code (`~/.claude/skills/`, called as `/<name>`) and Codex (`~/.agents/skills/`, called as `$<name>`). Skills marked *manual only* never start unless you call them; the others may also be invoked by the model when they fit the task.
+
+| Skill | What it does | Call |
+|---|---|---|
+| `handoff` | Writes a handoff Markdown file to continue work in a new chat, or packages context for a delegation. Short handoffs stay as plain messages | `/handoff` |
+| `cross-check` (manual only) | Claude and the Codex CLI each investigate and then debate a design (default), or cross-review an existing design, test plan or code change. Requires the Codex CLI | `/cross-check <topic> [--review \| --frozen-critique \| --test-plan \| --code-review] [--no-web]` |
+| `peer-check` (manual only) | Separates the writer AI from a reviewer AI for Japanese business-document style (`ja-review`), research facts (`fact-check`) and ko/en/ja translation (`translate`). The reviewer is another chat AI's web app (you paste) or a fresh subagent. See below | `/peer-check` |
+| `efficient-investigation` | Aggregates large local logs and saved test output with local scripts to cut input and calls. Not for ordinary code reading | `/efficient-investigation` |
+| `task-metrics` | Records observed usage, verification and rework of meaningful tasks in a local JSONL file and compares runs | `/task-metrics` |
+| `prune-memory` | Consolidates and compresses the personal memory directory; deletions run only after approval | `/prune-memory` |
+| `assume-dev` (AWS module) | Refreshes read-only AWS credentials with MFA for the shared profile | `/assume-dev` |
+
+### peer-check
+
+- **Start:** type `/peer-check` (or `/peer-check translate`). It asks for the target (file path or pasted text), then the remaining settings in one dialog (language direction with a suggested option, existing translation, reviewer, glossary), and, for a web reviewer, extra words to mask. Values given as arguments are not asked again (`<target> --reviewer web|self --from/--to ko|en|ja --translation --terms --word`).
+- **Web reviewer:** the skill writes `packet.md`, runs the outbound check (secrets hidden, identifiers partly masked), and you paste the packet into a **new** chat of ChatGPT or another web AI. Paste the JSON reply back; the skill validates its format, asks again on format errors instead of guessing, and applies changes only after you confirm. Changes that alter meaning are confirmed one by one.
+- **Self reviewer:** a fresh subagent receives only the packet. Where no independent runner exists (e.g. Codex), it asks before falling back to a same-session review.
+- **Report:** the first line states the executor, the reviewer and whether the check was cross-vendor, same vendor family or single-model.
+- **Translate:** `scripts/validate.py align` checks that paragraph count, code blocks, inline code and URLs are preserved and numbers the paragraph pairs for the reviewer.
+- **Web app only (no Claude Code or Codex):** follow `skills/peer-check/kit/README.md` with the prompt blocks in `skills/peer-check/templates/`. `scripts/validate.py` runs standalone (standard library only).
+- Whether business documents may be sent to an external web AI is your organization's decision; the outbound check is pattern-based and does not catch every internal name.
+
 ## New computer setup (macOS/Linux)
 
 On Windows follow "New computer setup (Windows)" below (`setup.sh` detects MINGW/MSYS/CYGWIN, points to `setup.cmd` and exits). Git does not run repository scripts on clone, so cloning alone installs nothing. Run `./setup.sh` once after cloning.
