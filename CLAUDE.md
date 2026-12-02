@@ -18,6 +18,13 @@
 4. 커밋 메시지: `feat:`/`fix:`/`docs:`/`refactor:` 형식의 한국어 제목, 변경점·테스트 결과를 담은 목록, 마지막 줄 `Co-Authored-By: <사용 중인 모델> <noreply@anthropic.com>`.
 5. 작업이 완료되면 최종 검증 후 `git push origin main`을 한 번 실행하고, 이번 작업의 커밋 목록(해시·제목)과 push 결과를 보고한다. 작업 도중에는 push하지 않는다. push가 인증 오류(401/403)로 실패하면 같은 시도를 반복하지 말고 사용자에게 인증 확인을 요청한다.
 
+## 스킬 추가·수정 시 함정
+
+- **스킬 추가 시 함께 갱신할 곳:** `install/install.py`의 `SKILLS`(빠지면 설치되지 않음, 가드 보호 경로라 승인 창), README의 Layout 표·"Skills" 절·Tests 명령, `.github/workflows/test.yml`의 `suites`(스킬에 `tests/`가 있을 때). 스킬의 `tests/`·`__pycache__`는 배포되지 않는다.
+- **템플릿 변수 충돌:** 설치기는 스킬 안 `.md`·`.yaml`의 `{{대문자_변수}}`를 치환하고, 정의되지 않은 변수가 있으면 설치 전체가 실패한다(`install/install.py` `render`). 프롬프트 템플릿의 자리표시는 `<<<NAME>>>`처럼 다른 표기를 쓴다. 쓸 수 있는 변수 예: `{{PY}}`·`{{SKILL_DIR}}`.
+- **워크플로 파일 push 권한:** `.github/workflows/` 아래 파일을 바꾸는 push는 토큰에 Workflows: Read and write 권한이 따로 필요하다(없으면 "refusing to allow a Personal Access Token ... without `workflow` scope"로 거부). 브라우저 로그인과 무관하며, 권한 추가는 사용자가 한다(2026-12-02 이 Mac 토큰에 추가됨).
+- **검사 스크립트 정규식:** 긴 한 줄 입력에서 앞뒤 가변 길이 반복을 겹치면 처리 시간이 폭발한다(peer-check `validate.py`에서 실제 발생). 길이 상한을 두거나 정규식과 Python 판정을 나누고, 긴 입력 시간 상한 테스트를 함께 둔다.
+
 ## 설치본 반영 안내
 
 - push는 저장소만 갱신한다. `hooks/`·`install/`·`settings/`·`instructions/`·`skills/`·`agents/`·`tools/aws/`나 `config.local.json`을 바꿨다면 각 컴퓨터에서 사용자가 터미널로 `./apply.sh`(Windows는 `.\apply.cmd`)를 실행하고 `apply`를 입력해야 반영된다(README "Applying to the installed copy (apply)"). AI는 실행을 안내만 하고 직접 실행하지 않는다(비대화 실행은 거부된다). Claude Code·Codex 종료 후 실행하도록 함께 안내한다.
