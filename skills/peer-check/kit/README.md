@@ -2,7 +2,7 @@
 
 Claude Code·Codex 같은 실행 환경 없이 **채팅 웹 앱(ChatGPT 웹, Claude 웹 등)만** 쓸 수 있을 때 사람이 따라 하는 순서다. 스킬 실행과 같은 템플릿을 쓰므로 결과 형식이 같다.
 
-준비물: 이 폴더의 상위에 있는 `templates/` 안의 해당 모드 템플릿(`ja-review.md`·`fact-check.md`·`translate.md`), 채팅 웹 앱 하나(두 개면 더 좋다). 아래 명령의 `python3`는 Windows에서 `python`(또는 `py -3`)으로 바꾼다.
+준비물: 이 폴더의 상위에 있는 `templates/` 안의 해당 모드 템플릿(`ja-review.md`·`fact-check.md`·`translate.md`·`summary-check.md`·`prompt-review.md`), 채팅 웹 앱 하나(두 개면 더 좋다). 아래 명령의 `python3`는 Windows에서 `python`(또는 `py -3`)으로 바꾼다.
 
 ## 독립성을 지키는 규칙
 
@@ -43,6 +43,27 @@ Claude Code·Codex 같은 실행 환경 없이 **채팅 웹 앱(ChatGPT 웹, Cla
    - Python이 있으면: `python3 <peer-check 폴더>/scripts/validate.py response response.md --mode translate --source source.md --translation translation.md`
    - 없으면 템플릿 끝의 체크리스트로 확인한다.
 5. `meaning_change: true` 항목은 원문을 직접 보고 판단한 뒤 번역을 고친다. 고친 뒤 2번의 `align`을 다시 실행해 구조가 유지되는지 확인한다.
+
+## summary-check (요약의 원문 충실도)
+
+1. 요약이 없으면: 대화 A에 `templates/summary-check.md`의 **요약용 블록**을 붙여넣고 `<<<LANG>>>`·`<<<LENGTH>>>`·`<<<SOURCE>>>`를 채운다. 결과를 `summary.md`, 원문을 `source.md`로 저장한다.
+2. 요약문 번호 붙이기:
+   - Python이 있으면 `python3 <peer-check 폴더>/scripts/validate.py segment summary.md --out summary_claims.json`
+   - 없으면 요약을 문장·목록 항목마다 `S1: …`, `S2: …`처럼 직접 번호를 붙인다(골라 빼지 말고 전부).
+3. 대화 B(새 대화)에 **검토용 블록**을 붙여넣고 `<<<STATEMENTS>>>`에 요약문 목록, `<<<SOURCE>>>`에 원문을 넣는다.
+4. 응답 확인:
+   - Python이 있으면: `python3 <peer-check 폴더>/scripts/validate.py response response.md --mode summary-check --source source.md --claims summary_claims.json --summary summary.md`
+   - 없으면 템플릿 끝의 체크리스트로 확인한다.
+5. distorted·unsupported와 중요도 high인 누락은 원문을 직접 보고 요약을 고친다.
+
+## prompt-review (AI 지침·프롬프트 문서 검토)
+
+1. 검토할 지침 문서를 `source.md`로 저장한다. 여러 파일이면 각 파일 앞에 `=== FILE: <경로> ===` 줄을 넣어 이어 붙인다.
+2. 문서를 쓰지 않은 대화(가능하면 다른 회사 AI)에 `templates/prompt-review.md`의 **검토용 블록**을 붙여넣고 `<<<PURPOSE>>>`(예: "Claude Code 스킬 정의 문서")와 `<<<DOCUMENT>>>`를 채운다. 문서를 쓴 의도는 덧붙이지 않는다.
+3. 응답 확인:
+   - Python이 있으면: `python3 <peer-check 폴더>/scripts/validate.py response response.md --mode prompt-review --source source.md`
+   - 없으면 템플릿 끝의 체크리스트로 확인한다.
+4. 지적마다 문서 밖 사정으로 이미 해결된 것인지 판단하고, contradiction은 어느 규칙을 남길지 직접 정한 뒤 문서를 고친다.
 
 ## 붙여넣기 전 검사(Python이 있을 때)
 

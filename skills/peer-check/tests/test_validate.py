@@ -434,5 +434,233 @@ class TranslateTest(Base):
         self.assertIn('--translation', err)
 
 
+MEETING = '''# 定例会議 議事録
+
+日時: 12月1日。参加者は田中と佐藤です。
+映像の遅延は平均2秒でした。来週までに佐藤がログを集計します。
+新しいサーバーの導入は見送りになりました。
+'''
+
+SUMMARY = '''# 要約
+
+- 映像の遅延は平均3秒だった。
+- 佐藤が来週までにログを集計する。新サーバーは導入が決まった。
+
+```text
+コードは対象外
+```
+
+| 列 | 値 |
+|---|---|
+'''
+
+
+class SummaryCheckTest(Base):
+    def setUp(self):
+        super().setUp()
+        self.source = self.write('source.md', MEETING)
+        self.summary = self.write('summary.md', SUMMARY)
+        self.claims = str(self.dir / 'summary_claims.json')
+
+    def segment(self):
+        return self.run_main('segment', self.summary, '--out', self.claims)
+
+    def result(self, claim_id, verdict='supported', quotes=('映像の遅延は平均2秒でした',), correction='', reason='근거'):
+        return {'claim_id': claim_id, 'verdict': verdict, 'quotes': list(quotes), 'correction': correction,
+                'reason': reason}
+
+    def check(self, results, omissions=()):
+        self.segment()
+        path = self.write('r.md', fenced({'mode': 'summary-check', 'results': results, 'omissions': list(omissions)}))
+        return self.run_main('response', path, '--mode', 'summary-check', '--source', self.source,
+                             '--claims', self.claims, '--summary', self.summary)
+
+    def test_segment_splits_sentences_and_items_but_skips_heading_code_table_header(self):
+        code, out, _ = self.segment()
+        self.assertEqual(code, 0, out)
+        claims = json.loads(Path(self.claims).read_text(encoding='utf-8'))['claims']
+        self.assertEqual([c['claim'] for c in claims],
+                         ['映像の遅延は平均3秒だった。', '佐藤が来週までにログを集計する。', '新サーバーは導入が決まった。'])
+        self.assertEqual(claims[0]['id'], 'S1')
+
+    def test_segment_pairs_table_rows_with_header(self):
+        text = ('| 項目 | 担当 | 期限 |\n|---|---|---|\n| ログ集計 | 佐藤 | 来週 |\n| 不一致 | 行 |\n\n'
+                '| 見出しなし | 表 |\n| 二行目 | x |\n')
+        claims = validate.segment_summary(text)
+        self.assertEqual([c['claim'] for c in claims],
+                         ['項目: ログ集計 / 担当: 佐藤 / 期限: 来週', '| 不一致 | 行 |', '| 見出しなし | 表 |', '| 二行目 | x |'])
+        self.assertEqual(claims[0]['row'], '| ログ集計 | 佐藤 | 来週 |')
+
+    def test_adjusted_claims_must_exist_in_summary(self):
+        self.segment()
+        data = json.loads(Path(self.claims).read_text(encoding='utf-8'))
+        merged = data['claims'][1]['claim'] + ' ' + data['claims'][2]['claim']
+        ok = {'claims': [data['claims'][0], {'id': 'S2', 'claim': merged}]}
+        Path(self.claims).write_text(json.dumps(ok, ensure_ascii=False), encoding='utf-8')
+        results = [self.result('S1', 'distorted', correction='x'), self.result('S2', 'unsupported', quotes=())]
+        path = self.write('r.md', fenced({'mode': 'summary-check', 'results': results, 'omissions': []}))
+        args = ['response', path, '--mode', 'summary-check', '--source', self.source, '--claims', self.claims,
+                '--summary', self.summary]
+        code, out, _ = self.run_main(*args)
+        self.assertEqual(code, 0, out)
+        altered = {'claims': [data['claims'][0], {'id': 'S2', 'claim': '新サーバーは導入が見送られた。'}]}
+        Path(self.claims).write_text(json.dumps(altered, ensure_ascii=False), encoding='utf-8')
+        code, _, err = self.run_main(*args)
+        self.assertEqual(code, 1)
+        self.assertIn('요약에 없습니다', err)
+
+    def test_short_quote_rejected(self):
+        results = [self.result('S1', quotes=('平均2',)), self.result('S2', quotes=('来週までに佐藤がログを集計します',)),
+                   self.result('S3', 'unsupported', quotes=())]
+        code, out, _ = self.check(results)
+        self.assertEqual(code, 2)
+        self.assertIn('너무 짧습니다', out)
+
+    def test_segment_english_and_korean(self):
+        claims = validate.segment_summary('Latency was 2s. Sato will aggregate logs!\n\n1. 서버 도입은 보류. 다음 주 재검토')
+        self.assertEqual([c['claim'] for c in claims],
+                         ['Latency was 2s.', 'Sato will aggregate logs!', '서버 도입은 보류.', '다음 주 재검토'])
+
+    def test_split_sentences_dates_abbreviations_quotes(self):
+        cases = {
+            '2025. 12. 2. 회의에서 결정했다. 다음 주 재검토.': ['2025. 12. 2. 회의에서 결정했다.', '다음 주 재검토.'],
+            'e.g. X is fine. Mr. Kim said U.S. sales rose approx. 30 percent. Done!':
+                ['e.g. X is fine.', 'Mr. Kim said U.S. sales rose approx. 30 percent.', 'Done!'],
+            '「承認する。」と述べた。次に進む。': ['「承認する。」と述べた。', '次に進む。'],
+            '「了解。」次の議題へ。': ['「了解。」', '次の議題へ。'],
+            '1. foo 2. bar 항목이다.': ['1. foo 2. bar 항목이다.'],
+            'J. Smith joined. Next step.': ['J. Smith joined.', 'Next step.'],
+        }
+        for text, expected in cases.items():
+            self.assertEqual(validate.split_sentences(text), expected, text)
+
+    def test_segment_markdown_structure(self):
+        text = ('- 2025. 12. 2. 회의\n- 첫 항목은\n  이어지는 줄이다. 둘째 문장.\n- [x] 체크 항목\n'
+                '#1 우선순위는 X다.\n___\n본문 한 줄\n이어진 줄.\n')
+        self.assertEqual([c['claim'] for c in validate.segment_summary(text)],
+                         ['2025. 12. 2. 회의', '첫 항목은 이어지는 줄이다.', '둘째 문장.', '체크 항목 #1 우선순위는 X다.',
+                          '본문 한 줄 이어진 줄.'])
+
+    def test_segment_scales_linearly(self):
+        import time
+        for text in ('a. ' * 100000, '。' * 200000, '- ' * 100000 + 'x'):
+            start = time.monotonic()
+            validate.segment_summary(text)
+            self.assertLess(time.monotonic() - start, 3.0, text[:6])
+
+    def test_segment_empty_summary(self):
+        self.summary = self.write('summary.md', '# 見出しだけ\n\n```\ncode\n```\n')
+        code, out, _ = self.segment()
+        self.assertEqual(code, 2)
+
+    def test_valid_response(self):
+        results = [self.result('S1', 'distorted', correction='映像の遅延は平均2秒だった。'),
+                   self.result('S2', quotes=('来週までに佐藤がログを集計します',)),
+                   self.result('S3', 'unsupported', quotes=())]
+        omissions = [{'quotes': ['参加者は田中と佐藤です'], 'reason': '참가자', 'importance': 'low'}]
+        code, out, _ = self.check(results, omissions)
+        self.assertEqual(code, 0, out)
+        self.assertIn('distorted 1', out)
+        self.assertIn('누락 지적 1건', out)
+
+    def test_missing_unknown_and_quote_errors(self):
+        results = [self.result('S1', quotes=('存在しない引用',)), self.result('S2', 'distorted', correction=''),
+                   self.result('S9')]
+        omissions = [{'quotes': [], 'reason': '', 'importance': 'urgent'}]
+        code, out, _ = self.check(results, omissions)
+        self.assertEqual(code, 2)
+        for text in ('원문에 없습니다', 'correction', "['S3']", "['S9']", 'importance', 'omissions[1]'):
+            self.assertIn(text, out)
+
+    def test_supported_requires_quote(self):
+        results = [self.result(f'S{n}', quotes=()) for n in range(1, 4)]
+        code, out, _ = self.check(results)
+        self.assertEqual(code, 2)
+        self.assertEqual(out.count('1개 이상'), 3)
+
+    def test_unhashable_and_wrong_types(self):
+        bad = {'claim_id': ['S1'], 'verdict': ['supported'], 'quotes': 'x', 'correction': None, 'reason': 1}
+        code, out, _ = self.check([bad])
+        self.assertEqual(code, 2, out)
+
+    def test_requires_source_claims_and_summary(self):
+        path = self.write('r.md', '{}')
+        code, _, err = self.run_main('response', path, '--mode', 'summary-check', '--source', self.source)
+        self.assertEqual(code, 1)
+        self.assertIn('--claims', err)
+        self.assertIn('--summary', err)
+
+    def test_fact_check_ids_rejected_in_summary_claims(self):
+        self.write('summary_claims.json', '{"claims": [{"id": "C1", "claim": "a"}]}')
+        path = self.write('r.md', '{}')
+        code, _, err = self.run_main('response', path, '--mode', 'summary-check', '--source', self.source,
+                                     '--claims', self.claims, '--summary', self.summary)
+        self.assertEqual(code, 1)
+        self.assertIn('S1', err)
+
+
+PROMPT_DOC = '''=== FILE: skills/x/SKILL.md ===
+## 규칙
+- 모드가 빠지면 묻는다.
+- 모드가 빠지면 translate로 진행한다.
+- 결과는 적절히 보고한다.
+'''
+
+
+class PromptReviewTest(Base):
+    def setUp(self):
+        super().setUp()
+        self.source = self.write('doc.md', PROMPT_DOC)
+
+    def item(self, **override):
+        item = {'id': 1, 'kind': 'contradiction', 'severity': 'high',
+                'quotes': ['모드가 빠지면 묻는다.', '모드가 빠지면 translate로 진행한다.'],
+                'problem': '충돌', 'scenario': '모드 없이 호출하면 묻거나 진행', 'suggestion': '둘째 줄 삭제'}
+        item.update(override)
+        return item
+
+    def check(self, items, overall='ok'):
+        path = self.write('r.md', fenced({'mode': 'prompt-review', 'items': items, 'overall': overall}))
+        return self.run_main('response', path, '--mode', 'prompt-review', '--source', self.source)
+
+    def test_valid_response(self):
+        vague = self.item(id=2, kind='unverifiable', severity='low', quotes=['결과는 적절히 보고한다'])
+        code, out, _ = self.check([self.item(), vague])
+        self.assertEqual(code, 0, out)
+        self.assertIn('high 1건', out)
+
+    def test_contradiction_needs_two_quotes(self):
+        code, out, _ = self.check([self.item(quotes=['모드가 빠지면 묻는다.'])])
+        self.assertEqual(code, 2)
+        self.assertIn('2개 이상', out)
+
+    def test_quote_must_exist_and_fields(self):
+        bad = self.item(kind='style', severity='critical', quotes=['문서에 없는 긴 문장'], scenario='', id=True)
+        code, out, _ = self.check([bad], overall=None)
+        self.assertEqual(code, 2)
+        for text in ('"kind"', '"severity"', '원문에 없습니다', '"scenario"', '"id"', 'overall'):
+            self.assertIn(text, out)
+
+    def test_quote_ignores_markdown_emphasis(self):
+        self.source = self.write('doc.md', '- **모드**가 빠지면 `translate`로 진행한다.\n- 모드가 빠지면 묻는다.\n')
+        item = self.item(quotes=['모드가 빠지면 translate로 진행한다.', '모드가 빠지면 묻는다.'])
+        code, out, _ = self.check([item])
+        self.assertEqual(code, 0, out)
+
+    def test_empty_items_valid(self):
+        code, out, _ = self.check([])
+        self.assertEqual(code, 0, out)
+
+    def test_requires_source(self):
+        path = self.write('r.md', '{}')
+        code, _, err = self.run_main('response', path, '--mode', 'prompt-review')
+        self.assertEqual(code, 1)
+        self.assertIn('--source', err)
+
+    def test_unhashable_values(self):
+        code, out, _ = self.check([self.item(kind=['gap'], severity={'a': 1}, quotes=[['x']])])
+        self.assertEqual(code, 2, out)
+
+
 if __name__ == '__main__':
     unittest.main()

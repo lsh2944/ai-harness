@@ -1,6 +1,6 @@
 interface:
   display_name: "Peer check"
-  short_description: "Manually cross-check Japanese document style, research facts, or ko/en/ja translations with a separate reviewer AI"
+  short_description: "Manually cross-check Japanese document style, research facts, ko/en/ja translations, summaries, or AI instruction documents with a separate reviewer AI"
   default_prompt: "Use $peer-check only when I invoke it; ask me for any missing mode, target, language direction, and reviewer instead of guessing."
 policy:
   allow_implicit_invocation: false
