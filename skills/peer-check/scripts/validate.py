@@ -7,10 +7,10 @@
   response <file> --mode fact-check [--claims <claims.json>]
   response <file> --mode translate --source <原文> --translation <訳文>
                                           貼り戻された応答の形式検査
-  response <file> --mode summary-check --source <原文> --claims <summary_claims.json>
+  response <file> --mode doc-review --source <文書>
   response <file> --mode prompt-review --source <指針文書>
   align <原文> <訳文> --out <file>         translate: 段落数・コード/URL 保存を検査し、段落番号付きの対訳を書く
-  segment <要約> --out <file>              summary-check: 要約を文・項目単位に機械的に分けて S 番号を付ける
+  extract <docx> --out <file>             docx の本文・表をテキストに取り出す（標準ライブラリのみ）
 
 終了コード: 0 = 問題なし / 2 = 検出あり・形式不正 / 1 = 入力エラー（ファイルなし等）
 """
@@ -19,25 +19,23 @@ import json
 import re
 import sys
 import textwrap
+import xml.etree.ElementTree as ElementTree
+import zipfile
 from collections import Counter
 from pathlib import Path
 
-JA_CATEGORIES = {'style', 'keigo', 'terminology', 'grammar', 'other'}
+JA_CATEGORIES = {'typo', 'style', 'keigo', 'terminology', 'grammar', 'other'}
 VERDICTS = {'confirmed', 'contradicted', 'unsupported'}
 TRANSLATE_ISSUES = {'mistranslation', 'omission', 'addition', 'terminology', 'style'}
 URL = re.compile(r'https?://\S+')
 CLAIM_ID = re.compile(r'C[0-9]+')
-SUMMARY_ID = re.compile(r'S[1-9][0-9]{0,8}')
-SUMMARY_VERDICTS = {'supported', 'distorted', 'unsupported'}
 PROMPT_KINDS = {'contradiction', 'ambiguity', 'gap', 'unverifiable', 'redundancy'}
+DOC_CATEGORIES = {'missing', 'error', 'data_mismatch', 'unclear', 'other'}
 SEVERITIES = {'high', 'medium', 'low'}
-# 行頭のリスト記号・引用・チェックボックス。番号は 3 桁まで（2025. のような年は番号とみなさない）、
-# 番号の直後が「12. 」のような数字+ピリオドなら日付の一部なので記号とみなさない
-LIST_MARK = re.compile(r'^\s*(?:>\s?|(?:[-*+]|[0-9]{1,3}[.)](?=\s)(?!\s+[0-9]{1,2}\.))\s+(?:\[[ xX]\]\s+)?)')
-CLOSERS = '」』）】〕"”\'’)]'
-ABBREVIATIONS = {'e.g', 'i.e', 'etc', 'vs', 'mr', 'mrs', 'ms', 'dr', 'st', 'no', 'approx', 'cf', 'fig', 'u.s',
-                 'jan', 'feb', 'mar', 'apr', 'jun', 'jul', 'aug', 'sep', 'sept', 'oct', 'nov', 'dec', 'inc', 'ltd'}
-DATE_TAIL = re.compile(r'[0-9]{1,4}\.\s?[0-9]{1,2}$')
+W_NS = '{http://schemas.openxmlformats.org/wordprocessingml/2006/main}'
+MC_FALLBACK = '{http://schemas.openxmlformats.org/markup-compatibility/2006}Fallback'
+# docx 内の document.xml の展開後サイズ上限（圧縮爆弾対策）
+MAX_DOCX_XML = 64 * 1024 * 1024
 PARAGRAPH_ID = re.compile(r'P[1-9][0-9]{0,8}')
 FENCE_OPEN = re.compile(r'[ \t]*(`{3,}|~{3,})')
 INLINE_CODE = re.compile(r'`[^`\n]+`')
@@ -391,118 +389,105 @@ def check_translate(data, source, translation):
     return errors
 
 
-def split_sentences(text):
-    """文末記号で文に分ける。全角（。！？）は直後の閉じ括弧まで含めて切る。半角（.!?）は後ろが空白で、
-    次の文字が英小文字・数字でなく、直前が略語・頭文字・日付の一部でないときだけ切る。"""
-    pieces, start, index, length = [], 0, 0, len(text)
-    while index < length:
-        char = text[index]
-        cut = None
-        if char in '。！？':
-            cut = index + 1
-            while cut < length and text[cut] in CLOSERS:
-                cut += 1
-            # 「…。」と述べた のように閉じ括弧の後に引用の助詞が続くなら文は終わっていない
-            if cut > index + 1 and cut < length and text[cut] in 'とっ':
-                cut = None
-        elif char in '.!?' and index + 1 < length and text[index + 1].isspace():
-            ahead = index + 1
-            while ahead < length and text[ahead].isspace():
-                ahead += 1
-            following = text[ahead] if ahead < length else ''
-            # 長い行で二乗にならないよう、直前は固定幅の窓だけを見る
-            window = text[max(start, index - 16):index]
-            # 数字の直後（2s. など）は単語として扱わない（一致しない）
-            found = re.search(r'(?<![A-Za-z0-9])[A-Za-z.]*$', window)
-            word = found.group(0).lower() if found else ''
-            if following and (following.islower() and following.isascii() or following.isdigit()):
-                cut = None
-            elif char == '.' and (word in ABBREVIATIONS or re.fullmatch(r'[a-z]', word) or DATE_TAIL.search(window)):
-                cut = None
-            else:
-                cut = index + 1
-        if cut is not None:
-            pieces.append(text[start:cut])
-            start = index = cut
-            continue
-        index += 1
-    pieces.append(text[start:])
-    return [p.strip() for p in pieces if re.search(r'\w', p)]
+FIGURE_MARK = '［図］'
+# 段落の文字として読まない部分木: 互換用の代替表示（本体と重複）、変更履歴の移動元（移動先と重複）
+SKIP_TAGS = {MC_FALLBACK, W_NS + 'moveFrom'}
 
 
-def segment_summary(text):
-    """要約を文・項目単位に機械的に分ける。Markdown と同じく空行・見出し・リスト項目・表・コードブロックの
-    境界までの連続した行は 1 つの段落としてつなぐ。見出し・コードブロック・表の区切り行・水平線は対象外。"""
-    units, current = [], None
+def paragraph_text(paragraph):
+    """w:p の文字列。図は［図］で示す（画像の中身は渡せないことを検討側に伝えるため）。"""
+    parts = []
 
-    def flush():
-        nonlocal current
-        if current:
-            units.append(' '.join(current))
-        current = None
+    def walk(node):
+        for child in node:
+            tag = child.tag
+            if tag in SKIP_TAGS:
+                continue
+            if tag == W_NS + 't':
+                parts.append(child.text or '')
+            elif tag == W_NS + 'tab':
+                parts.append('\t')
+            elif tag in (W_NS + 'br', W_NS + 'cr'):
+                parts.append('\n')
+            elif tag == W_NS + 'noBreakHyphen':
+                parts.append('-')
+            elif tag == W_NS + 'sym':
+                code = child.get(W_NS + 'char', '')
+                try:
+                    parts.append(chr(int(code, 16)))
+                except ValueError:
+                    pass
+            elif tag in (W_NS + 'drawing', W_NS + 'pict'):
+                parts.append(FIGURE_MARK)
+            walk(child)
 
-    header, pending = None, None  # 表の見出しセル / 見出しかどうかまだ分からない最初の行
-
-    def flush_pending():
-        nonlocal pending
-        if pending is not None:
-            units.append({'claim': pending, 'row': pending})
-        pending = None
-
-    for line, in_code in walk_fences(text.splitlines()):
-        stripped = line.strip()
-        if stripped.startswith('|') and not in_code:
-            flush()
-            if re.fullmatch(r'[|:\-\s]+', stripped):
-                # 区切り行: 直前の行が見出し。見出し行自体は事実を述べないので対象外
-                header = table_cells(pending) if pending is not None else header
-                pending = None
-            elif header is not None:
-                cells = table_cells(stripped)
-                if len(cells) == len(header):
-                    paired = ' / '.join(f'{h}: {c}' for h, c in zip(header, cells) if c)
-                    units.append({'claim': paired or stripped, 'row': stripped})
-                else:
-                    units.append({'claim': stripped, 'row': stripped})
-            else:
-                flush_pending()
-                pending = stripped
-            continue
-        flush_pending()
-        header = None
-        if in_code or not stripped or re.match(r'#{1,6}(\s|$)', stripped) \
-                or re.fullmatch(r'(?:[-*_]\s*){3,}', stripped):
-            flush()
-            continue
-        # 入れ子の記号（> - [ ] など）は数段だけはがす（異常に長い記号列で二乗にならないよう上限を置く）
-        body = line
-        for _ in range(4):
-            marker = LIST_MARK.match(body)
-            if not marker:
-                break
-            body = body[marker.end():]
-        if body is not line or current is None:
-            flush()
-            current = [body.strip()]
-        else:
-            current.append(stripped)
-    flush()
-    flush_pending()
-    statements = []
-    for unit in units:
-        if isinstance(unit, dict):  # 表の行（元の行を row に残し、要約に実在するかの検査に使う）
-            statements.append(unit)
-        else:
-            statements += [{'claim': piece} for piece in split_sentences(unit)]
-    return [dict(id=f'S{number}', **statement) for number, statement in enumerate(statements, 1)]
+    walk(paragraph)
+    return ''.join(parts)
 
 
-def table_cells(row):
-    return [cell.strip() for cell in row.strip().strip('|').split('|')]
+def block_texts(container):
+    """本文・セル・脚注などのブロック要素（段落・表・コンテンツコントロール）を順にテキスト化する。
+    表の行は「| セル | セル |」。セル内の改行は空白にして行の形を保つ。"""
+    blocks = []
+    for child in container:
+        if child.tag == W_NS + 'p':
+            text = paragraph_text(child)
+            if text.strip():
+                blocks.append(text)
+        elif child.tag == W_NS + 'tbl':
+            rows = []
+            for row in child.findall(W_NS + 'tr'):
+                cells = [' '.join(' '.join(block_texts(cell)).split()).replace('|', '｜')
+                         for cell in row.findall(W_NS + 'tc')]
+                rows.append('| ' + ' | '.join(cells) + ' |')
+            if rows:
+                blocks.append('\n'.join(rows))
+        elif child.tag in (W_NS + 'sdt', W_NS + 'customXml'):  # コンテンツコントロール等の中身
+            content = child.find(W_NS + 'sdtContent')
+            blocks += block_texts(content if content is not None else child)
+    return blocks
+
+
+def read_docx_xml(archive, name):
+    info = archive.getinfo(name)
+    if info.file_size > MAX_DOCX_XML:
+        raise ValueError(f'docx 안의 {name} 가 너무 큽니다(압축 해제 후 64MB 초과).')
+    data = archive.read(info)
+    # Word は DOCTYPE を使わない。エンティティ展開攻撃を expat の版に頼らず入口で断る
+    if b'<!DOCTYPE' in data[:4096].upper() or b'<!ENTITY' in data.upper():
+        raise ValueError(f'docx 안의 {name} 에 DOCTYPE/ENTITY 선언이 있어 읽지 않습니다.')
+    return ElementTree.fromstring(data)
+
+
+def docx_text(path):
+    """docx の本文を段落・表の順にテキストへ取り出し、脚注・文末脚注を後ろに付ける。標準ライブラリのみ。
+    ヘッダー・フッター・グラフのデータ・図の中身は取り出さない（図は［図］で位置だけ示す）。"""
+    with zipfile.ZipFile(path) as archive:
+        try:
+            root = read_docx_xml(archive, 'word/document.xml')
+        except KeyError:
+            raise ValueError('docx 안에 word/document.xml 이 없습니다.') from None
+        body = root.find(W_NS + 'body')
+        if body is None:
+            raise ValueError('docx 본문(w:body)을 찾지 못했습니다.')
+        blocks = block_texts(body)
+        for name, title, tag in (('word/footnotes.xml', '脚注', 'footnote'), ('word/endnotes.xml', '文末脚注', 'endnote')):
+            if name not in archive.namelist():
+                continue
+            notes = []
+            for note in read_docx_xml(archive, name).findall(W_NS + tag):
+                if note.get(W_NS + 'type') in ('separator', 'continuationSeparator', 'continuationNotice'):
+                    continue
+                text = ' '.join(block_texts(note)).strip()
+                if text:
+                    notes.append(f'[{note.get(W_NS + "id")}] {text}')
+            if notes:
+                blocks.append(f'=== {title} ===\n' + '\n'.join(notes))
+    return '\n\n'.join(blocks) + '\n'
 
 
 def quote_key(text):
-    """summary-check・prompt-review の引用照合用。空白に加えて Markdown の強調・コード記号（* と `）も無視する
+    """doc-review・prompt-review の引用照合用。空白に加えて Markdown の強調・コード記号（* と `）も無視する
     （検討 AI が **太字** やバッククォートを外して引用しても一致させる）。"""
     return re.sub(r'[\s*`]+', '', text)
 
@@ -527,75 +512,21 @@ def quotes_errors(where, quotes, normalized_source, minimum):
     return errors
 
 
-def load_summary_claims(path, summary_text):
-    """summary_claims.json を読み、各文が要約に実在するか確かめる（合併・分割の調整で内容が変わらないように）。
-    表から作った文は元の行（row）が要約にあるかで確かめる。返り値は id のリスト。"""
-    ids = load_claim_ids(path, SUMMARY_ID, 'S1')
-    claims = json.loads(read_text(path))['claims']
-    summary_key = quote_key(summary_text)
-    for claim in claims:
-        row = claim.get('row')
-        if row is not None and not isinstance(row, str):
-            raise ValueError(f'{claim["id"]}: "row" 는 문자열이어야 합니다.')
-        target = row if row is not None else claim['claim']
-        if quote_key(target) not in summary_key:
-            raise ValueError(f'{claim["id"]}: 요약문 목록의 문장이 요약에 없습니다(목록을 조정할 때 내용이 바뀌었습니다): '
-                             f'"{target[:40]}"')
-    return ids
-
-
-def check_summary(data, claim_ids, source_text):
-    if not isinstance(data, dict) or data.get('mode') != 'summary-check':
-        return ['최상위는 "mode": "summary-check" 를 가진 객체여야 합니다.']
-    results, omissions = data.get('results'), data.get('omissions')
-    if not isinstance(results, list) or not results:
-        return ['"results" 는 비어 있지 않은 배열이어야 합니다.']
-    errors = []
-    if not isinstance(omissions, list):
-        errors.append('"omissions" 는 배열이어야 합니다(빠진 내용이 없으면 빈 배열).')
-        omissions = []
-    normalized_source = quote_key(source_text)
-    seen = []
-    for index, result in enumerate(results, 1):
-        where = f'results[{index}]'
-        if not isinstance(result, dict):
-            errors.append(f'{where}: 객체가 아닙니다.')
-            continue
-        claim_id = result.get('claim_id')
-        if not isinstance(claim_id, str) or not SUMMARY_ID.fullmatch(claim_id):
-            errors.append(f'{where}: "claim_id" 는 "S1" 같은 형식이어야 합니다.')
-        else:
-            seen.append(claim_id)
-        verdict = result.get('verdict')
-        if not isinstance(verdict, str) or verdict not in SUMMARY_VERDICTS:
-            errors.append(f'{where}: "verdict" 는 {sorted(SUMMARY_VERDICTS)} 중 하나여야 합니다.')
-            verdict = None
-        if not isinstance(result.get('reason'), str) or not result['reason'].strip():
-            errors.append(f'{where}: "reason" 는 비어 있지 않은 문자열이어야 합니다.')
-        correction = result.get('correction')
-        if not isinstance(correction, str):
-            errors.append(f'{where}: "correction" 은 문자열이어야 합니다(수정 불필요·삭제면 빈 문자열).')
-        elif verdict == 'distorted' and not correction.strip():
-            errors.append(f'{where}: distorted 판정에는 "correction"(원문에 맞춘 문장)이 필요합니다.')
-        minimum = 1 if verdict in ('supported', 'distorted') else 0
-        errors += quotes_errors(where, result.get('quotes'), normalized_source, minimum)
-    errors += coverage_errors(seen, claim_ids, '요약문')
-    for index, omission in enumerate(omissions, 1):
-        where = f'omissions[{index}]'
-        if not isinstance(omission, dict):
-            errors.append(f'{where}: 객체가 아닙니다.')
-            continue
-        if not isinstance(omission.get('reason'), str) or not omission['reason'].strip():
-            errors.append(f'{where}: "reason" 는 비어 있지 않은 문자열이어야 합니다.')
-        if not isinstance(omission.get('importance'), str) or omission['importance'] not in SEVERITIES:
-            errors.append(f'{where}: "importance" 는 {sorted(SEVERITIES)} 중 하나여야 합니다.')
-        errors += quotes_errors(where, omission.get('quotes'), normalized_source, 1)
-    return errors
-
-
 def check_prompt_review(data, source_text):
-    if not isinstance(data, dict) or data.get('mode') != 'prompt-review':
-        return ['최상위는 "mode": "prompt-review" 를 가진 객체여야 합니다.']
+    return check_quoted_items(data, source_text, 'prompt-review', 'kind', PROMPT_KINDS, 'contradiction',
+                              ('problem', 'scenario', 'suggestion'))
+
+
+def check_doc_review(data, source_text):
+    # データ不整合は食い違う 2 か所を両方引用させる
+    return check_quoted_items(data, source_text, 'doc-review', 'category', DOC_CATEGORIES, 'data_mismatch',
+                              ('problem', 'suggestion'))
+
+
+def check_quoted_items(data, source_text, mode, kind_key, kinds, two_quote_kind, text_keys):
+    """引用付き指摘リスト（prompt-review・doc-review 共通）の検査。"""
+    if not isinstance(data, dict) or data.get('mode') != mode:
+        return [f'최상위는 "mode": "{mode}" 를 가진 객체여야 합니다.']
     items = data.get('items')
     if not isinstance(items, list):
         return ['"items" 는 배열이어야 합니다(지적이 없으면 빈 배열).']
@@ -614,31 +545,28 @@ def check_prompt_review(data, source_text):
             errors.append(f'{where}: "id" 는 중복 없는 정수여야 합니다.')
         else:
             seen.add(item_id)
-        kind = item.get('kind')
-        if not isinstance(kind, str) or kind not in PROMPT_KINDS:
-            errors.append(f'{where}: "kind" 는 {sorted(PROMPT_KINDS)} 중 하나여야 합니다.')
+        kind = item.get(kind_key)
+        if not isinstance(kind, str) or kind not in kinds:
+            errors.append(f'{where}: "{kind_key}" 는 {sorted(kinds)} 중 하나여야 합니다.')
             kind = None
         if not isinstance(item.get('severity'), str) or item['severity'] not in SEVERITIES:
             errors.append(f'{where}: "severity" 는 {sorted(SEVERITIES)} 중 하나여야 합니다.')
-        for key in ('problem', 'scenario', 'suggestion'):
+        for key in text_keys:
             if not isinstance(item.get(key), str) or not item[key].strip():
                 errors.append(f'{where}: "{key}" 는 비어 있지 않은 문자열이어야 합니다.')
-        # 矛盾は衝突する 2 か所を両方引用させる
-        errors += quotes_errors(where, item.get('quotes'), normalized_source, 2 if kind == 'contradiction' else 1)
+        # 矛盾・データ不整合は食い違う 2 か所を両方引用させる
+        errors += quotes_errors(where, item.get('quotes'), normalized_source, 2 if kind == two_quote_kind else 1)
     return errors
 
 
 def summarize(mode, data):
-    if mode == 'summary-check':
-        counts = {v: 0 for v in sorted(SUMMARY_VERDICTS)}
-        for result in data['results']:
-            counts[result['verdict']] += 1
-        detail = ', '.join(f'{k} {v}' for k, v in counts.items())
-        return f'OK summary-check: 판정 {len(data["results"])}건 ({detail}), 누락 지적 {len(data["omissions"])}건'
-    if mode == 'prompt-review':
+    if mode in ('prompt-review', 'doc-review'):
         items = data['items']
+        key = 'kind' if mode == 'prompt-review' else 'category'
         high = sum(1 for i in items if i['severity'] == 'high')
-        return f'OK prompt-review: 지적 {len(items)}건 (high {high}건)'
+        counts = Counter(i[key] for i in items)
+        detail = ', '.join(f'{k} {v}' for k, v in sorted(counts.items()))
+        return f'OK {mode}: 지적 {len(items)}건 (high {high}건{", " + detail if detail else ""})'
     if mode == 'translate':
         items = data['items']
         changed = sum(1 for i in items if i['meaning_change'])
@@ -671,14 +599,13 @@ def main(argv=None):
     response = sub.add_parser('response', help='붙여넣은 응답의 형식 검사')
     response.add_argument('file')
     response.add_argument('--mode', required=True,
-                          choices=('ja-review', 'fact-check', 'translate', 'summary-check', 'prompt-review'))
-    response.add_argument('--source', help='ja-review·translate·summary-check·prompt-review: 원문(인용 일치 확인)')
+                          choices=('ja-review', 'fact-check', 'translate', 'doc-review', 'prompt-review'))
+    response.add_argument('--source', help='ja-review·translate·doc-review·prompt-review: 원문(인용 일치 확인)')
     response.add_argument('--translation', help='translate: 번역문(인용·문단 확인)')
-    response.add_argument('--claims', help='fact-check·summary-check: 주장/요약문 목록 JSON(누락·미지 id 확인)')
-    response.add_argument('--summary', help='summary-check: 요약(요약문 목록이 요약에 실재하는지 확인)')
-    segment = sub.add_parser('segment', help='summary-check: 요약을 문장·항목 단위로 나눠 S 번호 목록 작성')
-    segment.add_argument('summary')
-    segment.add_argument('--out', required=True, help='요약문 목록 JSON을 쓸 파일')
+    response.add_argument('--claims', help='fact-check: 주장 목록 JSON(누락·미지 id 확인)')
+    extract = sub.add_parser('extract', help='docx 본문·표를 텍스트로 추출')
+    extract.add_argument('docx')
+    extract.add_argument('--out', required=True, help='추출한 텍스트를 쓸 파일')
     align = sub.add_parser('align', help='translate: 문단 수·코드/URL 보존 검사와 문단 번호 대역 작성')
     align.add_argument('source')
     align.add_argument('translation')
@@ -698,18 +625,21 @@ def main(argv=None):
             Path(args.out).write_text(aligned_text(source, translation), encoding='utf-8')
             print(f'OK align: 문단 {len(source)}개 → {args.out}')
             return 0
-        if args.command == 'segment':
-            if Path(args.out).resolve() == Path(args.summary).resolve():
-                raise UsageError('--out 이 요약 파일과 같습니다. 다른 경로를 지정하세요.')
-            claims = segment_summary(read_text(args.summary))
-            if not claims:
-                print('INVALID segment: 요약에서 문장을 찾지 못했습니다.')
+        if args.command == 'extract':
+            if Path(args.out).resolve() == Path(args.docx).resolve():
+                raise UsageError('--out 이 입력 파일과 같습니다. 다른 경로를 지정하세요.')
+            if Path(args.docx).suffix.lower() != '.docx':
+                raise UsageError('extract 는 .docx 만 지원합니다(md·txt는 그대로 복사해 쓰세요).')
+            try:
+                text = docx_text(args.docx)
+            except (zipfile.BadZipFile, ElementTree.ParseError, RuntimeError, NotImplementedError) as error:
+                # RuntimeError: 暗号化メンバー、NotImplementedError: 未対応の圧縮方式
+                raise ValueError(f'docx 를 읽지 못했습니다: {error}') from None
+            if not text.strip():
+                print('INVALID extract: 본문 텍스트가 없습니다.')
                 return 2
-            Path(args.out).write_text(json.dumps({'claims': claims}, ensure_ascii=False, indent=2) + '\n',
-                                      encoding='utf-8')
-            print(f'OK segment: 요약문 {len(claims)}개 → {args.out}')
-            for claim in claims:
-                print(f'  {claim["id"]}: {claim["claim"]}')
+            Path(args.out).write_text(text, encoding='utf-8')
+            print(f'OK extract: {len(text)}자 → {args.out}')
             return 0
         text = read_text(args.file)
         if args.command == 'outbound':
@@ -722,10 +652,9 @@ def main(argv=None):
                 print(f'  line {number}: {kind}: {value}')
             return 2
         allowed = {'ja-review': {'source'}, 'fact-check': {'claims'}, 'translate': {'source', 'translation'},
-                   'summary-check': {'source', 'claims', 'summary'}, 'prompt-review': {'source'}}
-        required = {'translate': {'source', 'translation'}, 'summary-check': {'source', 'claims', 'summary'},
-                    'prompt-review': {'source'}}
-        given = {k for k in ('source', 'translation', 'claims', 'summary') if getattr(args, k)}
+                   'doc-review': {'source'}, 'prompt-review': {'source'}}
+        required = {'translate': {'source', 'translation'}, 'doc-review': {'source'}, 'prompt-review': {'source'}}
+        given = {k for k in ('source', 'translation', 'claims') if getattr(args, k)}
         extra = given - allowed[args.mode]
         if extra:
             raise UsageError(f'{args.mode} 에서는 --{", --".join(sorted(extra))} 를 쓸 수 없습니다.')
@@ -740,10 +669,7 @@ def main(argv=None):
                 # 応答ではなく入力ファイルの組の問題なので、検討 AI への再要求ではなく入力エラーにする
                 raise UsageError(f'원문({len(source)})과 번역({len(translation)})의 문단 수가 다릅니다. '
                                  'align을 통과한 같은 파일 쌍을 지정하세요.')
-        if args.mode == 'summary-check':
-            claim_ids = load_summary_claims(args.claims, read_text(args.summary))
-        else:
-            claim_ids = load_claim_ids(args.claims) if args.claims else None
+        claim_ids = load_claim_ids(args.claims) if args.claims else None
     except (OSError, ValueError, UsageError) as error:
         print(f'ERROR: {error}', file=sys.stderr)
         return 1
@@ -757,8 +683,8 @@ def main(argv=None):
         errors = check_translate(data, source, translation)
     elif args.mode == 'ja-review':
         errors = check_ja_review(data, source)
-    elif args.mode == 'summary-check':
-        errors = check_summary(data, claim_ids, source)
+    elif args.mode == 'doc-review':
+        errors = check_doc_review(data, source)
     elif args.mode == 'prompt-review':
         errors = check_prompt_review(data, source)
     else:

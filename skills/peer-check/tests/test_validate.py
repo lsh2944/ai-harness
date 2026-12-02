@@ -434,169 +434,141 @@ class TranslateTest(Base):
         self.assertIn('--translation', err)
 
 
-MEETING = '''# 定例会議 議事録
+REPORT = '''# 実証報告
 
-日時: 12月1日。参加者は田中と佐藤です。
-映像の遅延は平均2秒でした。来週までに佐藤がログを集計します。
-新しいサーバーの導入は見送りになりました。
-'''
-
-SUMMARY = '''# 要約
-
-- 映像の遅延は平均3秒だった。
-- 佐藤が来週までにログを集計する。新サーバーは導入が決まった。
-
-```text
-コードは対象外
-```
-
-| 列 | 値 |
-|---|---|
+比較①では乱れ率がAの2.946%からBの0.380%へ87.1%削減した。
+| 設定 | A | B | 削減 |
+| ① | 2.946% | 0.380% | 85.0%削減 |
+対象は14走行である。
 '''
 
 
-class SummaryCheckTest(Base):
+class DocReviewTest(Base):
     def setUp(self):
         super().setUp()
-        self.source = self.write('source.md', MEETING)
-        self.summary = self.write('summary.md', SUMMARY)
-        self.claims = str(self.dir / 'summary_claims.json')
+        self.source = self.write('doc.md', REPORT)
 
-    def segment(self):
-        return self.run_main('segment', self.summary, '--out', self.claims)
+    def item(self, **override):
+        item = {'id': 1, 'category': 'data_mismatch', 'severity': 'high',
+                'quotes': ['0.380%へ87.1%削減した', '0.380% | 85.0%削減'],
+                'problem': '(2.946-0.380)/2.946=87.1%로 표의 85.0%와 다름', 'suggestion': '표를 87.1%로 고친다'}
+        item.update(override)
+        return item
 
-    def result(self, claim_id, verdict='supported', quotes=('映像の遅延は平均2秒でした',), correction='', reason='근거'):
-        return {'claim_id': claim_id, 'verdict': verdict, 'quotes': list(quotes), 'correction': correction,
-                'reason': reason}
-
-    def check(self, results, omissions=()):
-        self.segment()
-        path = self.write('r.md', fenced({'mode': 'summary-check', 'results': results, 'omissions': list(omissions)}))
-        return self.run_main('response', path, '--mode', 'summary-check', '--source', self.source,
-                             '--claims', self.claims, '--summary', self.summary)
-
-    def test_segment_splits_sentences_and_items_but_skips_heading_code_table_header(self):
-        code, out, _ = self.segment()
-        self.assertEqual(code, 0, out)
-        claims = json.loads(Path(self.claims).read_text(encoding='utf-8'))['claims']
-        self.assertEqual([c['claim'] for c in claims],
-                         ['映像の遅延は平均3秒だった。', '佐藤が来週までにログを集計する。', '新サーバーは導入が決まった。'])
-        self.assertEqual(claims[0]['id'], 'S1')
-
-    def test_segment_pairs_table_rows_with_header(self):
-        text = ('| 項目 | 担当 | 期限 |\n|---|---|---|\n| ログ集計 | 佐藤 | 来週 |\n| 不一致 | 行 |\n\n'
-                '| 見出しなし | 表 |\n| 二行目 | x |\n')
-        claims = validate.segment_summary(text)
-        self.assertEqual([c['claim'] for c in claims],
-                         ['項目: ログ集計 / 担当: 佐藤 / 期限: 来週', '| 不一致 | 行 |', '| 見出しなし | 表 |', '| 二行目 | x |'])
-        self.assertEqual(claims[0]['row'], '| ログ集計 | 佐藤 | 来週 |')
-
-    def test_adjusted_claims_must_exist_in_summary(self):
-        self.segment()
-        data = json.loads(Path(self.claims).read_text(encoding='utf-8'))
-        merged = data['claims'][1]['claim'] + ' ' + data['claims'][2]['claim']
-        ok = {'claims': [data['claims'][0], {'id': 'S2', 'claim': merged}]}
-        Path(self.claims).write_text(json.dumps(ok, ensure_ascii=False), encoding='utf-8')
-        results = [self.result('S1', 'distorted', correction='x'), self.result('S2', 'unsupported', quotes=())]
-        path = self.write('r.md', fenced({'mode': 'summary-check', 'results': results, 'omissions': []}))
-        args = ['response', path, '--mode', 'summary-check', '--source', self.source, '--claims', self.claims,
-                '--summary', self.summary]
-        code, out, _ = self.run_main(*args)
-        self.assertEqual(code, 0, out)
-        altered = {'claims': [data['claims'][0], {'id': 'S2', 'claim': '新サーバーは導入が見送られた。'}]}
-        Path(self.claims).write_text(json.dumps(altered, ensure_ascii=False), encoding='utf-8')
-        code, _, err = self.run_main(*args)
-        self.assertEqual(code, 1)
-        self.assertIn('요약에 없습니다', err)
-
-    def test_short_quote_rejected(self):
-        results = [self.result('S1', quotes=('平均2',)), self.result('S2', quotes=('来週までに佐藤がログを集計します',)),
-                   self.result('S3', 'unsupported', quotes=())]
-        code, out, _ = self.check(results)
-        self.assertEqual(code, 2)
-        self.assertIn('너무 짧습니다', out)
-
-    def test_segment_english_and_korean(self):
-        claims = validate.segment_summary('Latency was 2s. Sato will aggregate logs!\n\n1. 서버 도입은 보류. 다음 주 재검토')
-        self.assertEqual([c['claim'] for c in claims],
-                         ['Latency was 2s.', 'Sato will aggregate logs!', '서버 도입은 보류.', '다음 주 재검토'])
-
-    def test_split_sentences_dates_abbreviations_quotes(self):
-        cases = {
-            '2025. 12. 2. 회의에서 결정했다. 다음 주 재검토.': ['2025. 12. 2. 회의에서 결정했다.', '다음 주 재검토.'],
-            'e.g. X is fine. Mr. Kim said U.S. sales rose approx. 30 percent. Done!':
-                ['e.g. X is fine.', 'Mr. Kim said U.S. sales rose approx. 30 percent.', 'Done!'],
-            '「承認する。」と述べた。次に進む。': ['「承認する。」と述べた。', '次に進む。'],
-            '「了解。」次の議題へ。': ['「了解。」', '次の議題へ。'],
-            '1. foo 2. bar 항목이다.': ['1. foo 2. bar 항목이다.'],
-            'J. Smith joined. Next step.': ['J. Smith joined.', 'Next step.'],
-        }
-        for text, expected in cases.items():
-            self.assertEqual(validate.split_sentences(text), expected, text)
-
-    def test_segment_markdown_structure(self):
-        text = ('- 2025. 12. 2. 회의\n- 첫 항목은\n  이어지는 줄이다. 둘째 문장.\n- [x] 체크 항목\n'
-                '#1 우선순위는 X다.\n___\n본문 한 줄\n이어진 줄.\n')
-        self.assertEqual([c['claim'] for c in validate.segment_summary(text)],
-                         ['2025. 12. 2. 회의', '첫 항목은 이어지는 줄이다.', '둘째 문장.', '체크 항목 #1 우선순위는 X다.',
-                          '본문 한 줄 이어진 줄.'])
-
-    def test_segment_scales_linearly(self):
-        import time
-        for text in ('a. ' * 100000, '。' * 200000, '- ' * 100000 + 'x'):
-            start = time.monotonic()
-            validate.segment_summary(text)
-            self.assertLess(time.monotonic() - start, 3.0, text[:6])
-
-    def test_segment_empty_summary(self):
-        self.summary = self.write('summary.md', '# 見出しだけ\n\n```\ncode\n```\n')
-        code, out, _ = self.segment()
-        self.assertEqual(code, 2)
+    def check(self, items, overall='ok'):
+        path = self.write('r.md', fenced({'mode': 'doc-review', 'items': items, 'overall': overall}))
+        return self.run_main('response', path, '--mode', 'doc-review', '--source', self.source)
 
     def test_valid_response(self):
-        results = [self.result('S1', 'distorted', correction='映像の遅延は平均2秒だった。'),
-                   self.result('S2', quotes=('来週までに佐藤がログを集計します',)),
-                   self.result('S3', 'unsupported', quotes=())]
-        omissions = [{'quotes': ['参加者は田中と佐藤です'], 'reason': '참가자', 'importance': 'low'}]
-        code, out, _ = self.check(results, omissions)
+        missing = self.item(id=2, category='missing', severity='medium', quotes=['対象は14走行である'],
+                            problem='기간이 없다', suggestion='기간을 추가한다')
+        code, out, _ = self.check([self.item(), missing])
         self.assertEqual(code, 0, out)
-        self.assertIn('distorted 1', out)
-        self.assertIn('누락 지적 1건', out)
+        self.assertIn('high 1건', out)
+        self.assertIn('data_mismatch 1', out)
 
-    def test_missing_unknown_and_quote_errors(self):
-        results = [self.result('S1', quotes=('存在しない引用',)), self.result('S2', 'distorted', correction=''),
-                   self.result('S9')]
-        omissions = [{'quotes': [], 'reason': '', 'importance': 'urgent'}]
-        code, out, _ = self.check(results, omissions)
+    def test_data_mismatch_needs_two_quotes(self):
+        code, out, _ = self.check([self.item(quotes=['0.380%へ87.1%削減した'])])
         self.assertEqual(code, 2)
-        for text in ('원문에 없습니다', 'correction', "['S3']", "['S9']", 'importance', 'omissions[1]'):
+        self.assertIn('2개 이상', out)
+
+    def test_field_errors_and_short_or_missing_quotes(self):
+        bad = self.item(category='typo', severity='urgent', quotes=['削減', '文書にない長い引用文'], problem='', id=True)
+        code, out, _ = self.check([bad], overall=None)
+        self.assertEqual(code, 2)
+        for text in ('"category"', '"severity"', '너무 짧습니다', '원문에 없습니다', '"problem"', '"id"', 'overall'):
             self.assertIn(text, out)
 
-    def test_supported_requires_quote(self):
-        results = [self.result(f'S{n}', quotes=()) for n in range(1, 4)]
-        code, out, _ = self.check(results)
-        self.assertEqual(code, 2)
-        self.assertEqual(out.count('1개 이상'), 3)
-
-    def test_unhashable_and_wrong_types(self):
-        bad = {'claim_id': ['S1'], 'verdict': ['supported'], 'quotes': 'x', 'correction': None, 'reason': 1}
-        code, out, _ = self.check([bad])
+    def test_unhashable_values(self):
+        code, out, _ = self.check([self.item(category=['missing'], severity={'a': 1}, quotes=[['x']])])
         self.assertEqual(code, 2, out)
 
-    def test_requires_source_claims_and_summary(self):
+    def test_requires_source(self):
         path = self.write('r.md', '{}')
-        code, _, err = self.run_main('response', path, '--mode', 'summary-check', '--source', self.source)
+        code, _, err = self.run_main('response', path, '--mode', 'doc-review')
         self.assertEqual(code, 1)
-        self.assertIn('--claims', err)
-        self.assertIn('--summary', err)
+        self.assertIn('--source', err)
 
-    def test_fact_check_ids_rejected_in_summary_claims(self):
-        self.write('summary_claims.json', '{"claims": [{"id": "C1", "claim": "a"}]}')
-        path = self.write('r.md', '{}')
-        code, _, err = self.run_main('response', path, '--mode', 'summary-check', '--source', self.source,
-                                     '--claims', self.claims, '--summary', self.summary)
+
+def make_docx(path, body_xml):
+    import zipfile
+    ns = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" ' \
+         'xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"'
+    with zipfile.ZipFile(path, 'w') as archive:
+        archive.writestr('word/document.xml', f'<?xml version="1.0" encoding="UTF-8"?><w:document {ns}>'
+                                              f'<w:body>{body_xml}</w:body></w:document>')
+
+
+class ExtractTest(Base):
+    def test_paragraphs_tables_and_content_controls(self):
+        body = ('<w:p><w:r><w:t>見出し</w:t></w:r></w:p><w:p/>'
+                '<w:p><w:r><w:t xml:space="preserve">本文 </w:t></w:r><w:r><w:tab/><w:t>続き</w:t></w:r></w:p>'
+                '<w:tbl><w:tr><w:tc><w:p><w:r><w:t>A|1</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>B</w:t></w:r></w:p>'
+                '</w:tc></w:tr></w:tbl>'
+                '<w:sdt><w:sdtContent><w:p><w:r><w:t>制御内</w:t></w:r></w:p></w:sdtContent></w:sdt>'
+                '<w:p><w:r><mc:AlternateContent><mc:Choice><w:t>本体</w:t></mc:Choice>'
+                '<mc:Fallback><w:t>重複</w:t></mc:Fallback></mc:AlternateContent></w:r></w:p>')
+        docx = self.dir / 'a.docx'
+        make_docx(docx, body)
+        out = self.dir / 'a.md'
+        code, stdout, _ = self.run_main('extract', str(docx), '--out', str(out))
+        self.assertEqual(code, 0, stdout)
+        self.assertEqual(out.read_text(encoding='utf-8'), '見出し\n\n本文 \t続き\n\n| A｜1 | B |\n\n制御内\n\n本体\n')
+
+    def test_rejects_non_docx_broken_and_same_path(self):
+        md = self.write('a.md', 'x')
+        code, _, err = self.run_main('extract', md, '--out', str(self.dir / 'b.md'))
         self.assertEqual(code, 1)
-        self.assertIn('S1', err)
+        self.assertIn('.docx', err)
+        broken = self.write('b.docx', 'not a zip')
+        code, _, err = self.run_main('extract', broken, '--out', str(self.dir / 'c.md'))
+        self.assertEqual(code, 1)
+        self.assertIn('docx', err)
+        code, _, _ = self.run_main('extract', broken, '--out', broken)
+        self.assertEqual(code, 1)
+
+    def test_footnotes_figures_symbols_cells_and_moves(self):
+        import zipfile
+        body = ('<w:p><w:r><w:t>本文</w:t></w:r><w:r><w:drawing/></w:r><w:r><w:sym w:char="2192"/></w:r>'
+                '<w:r><w:noBreakHyphen/></w:r><w:moveFrom><w:r><w:t>移動元</w:t></w:r></w:moveFrom>'
+                '<w:moveTo><w:r><w:t>移動先</w:t></w:r></w:moveTo></w:p>'
+                '<w:tbl><w:tr><w:tc><w:p><w:r><w:t>上</w:t></w:r><w:r><w:br/><w:t>下</w:t></w:r></w:p></w:tc></w:tr></w:tbl>')
+        docx = self.dir / 'f.docx'
+        make_docx(docx, body)
+        notes = ('<?xml version="1.0"?><w:footnotes xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+                 '<w:footnote w:type="separator" w:id="-1"><w:p><w:r><w:t>---</w:t></w:r></w:p></w:footnote>'
+                 '<w:footnote w:id="1"><w:p><w:r><w:t>脚注の内容</w:t></w:r></w:p></w:footnote></w:footnotes>')
+        with zipfile.ZipFile(docx, 'a') as archive:
+            archive.writestr('word/footnotes.xml', notes)
+        out = self.dir / 'f.md'
+        code, stdout, _ = self.run_main('extract', str(docx), '--out', str(out))
+        self.assertEqual(code, 0, stdout)
+        self.assertEqual(out.read_text(encoding='utf-8'), '本文［図］→-移動先\n\n| 上 下 |\n\n=== 脚注 ===\n[1] 脚注の内容\n')
+
+    def test_rejects_doctype(self):
+        import zipfile
+        docx = self.dir / 'd.docx'
+        with zipfile.ZipFile(docx, 'w') as archive:
+            archive.writestr('word/document.xml', '<?xml version="1.0"?><!DOCTYPE x [<!ENTITY a "b">]><x/>')
+        code, _, err = self.run_main('extract', str(docx), '--out', str(self.dir / 'd.md'))
+        self.assertEqual(code, 1)
+        self.assertIn('DOCTYPE', err)
+
+    def test_empty_document(self):
+        docx = self.dir / 'e.docx'
+        make_docx(docx, '<w:p/>')
+        code, out, _ = self.run_main('extract', str(docx), '--out', str(self.dir / 'e.md'))
+        self.assertEqual(code, 2)
+
+
+class JaTypoTest(Base):
+    def test_typo_category_accepted(self):
+        source = self.write('s.md', '設定を行いますす')
+        path = self.write('r.md', fenced({'mode': 'ja-review', 'overall': '', 'items': [
+            {'id': 1, 'original': '行いますす', 'suggestion': '行います', 'reason': '중복 입력', 'meaning_change': False,
+             'category': 'typo'}]}))
+        code, out, _ = self.run_main('response', path, '--mode', 'ja-review', '--source', source)
+        self.assertEqual(code, 0, out)
 
 
 PROMPT_DOC = '''=== FILE: skills/x/SKILL.md ===
