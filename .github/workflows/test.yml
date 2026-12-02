@@ -25,7 +25,7 @@ jobs:
         shell: bash
         run: |
           set -u
-          suites="hooks/tests install/tests tools/tests tools/investigation tools/task_metrics tools/aws"
+          suites="hooks/tests install/tests tools/tests tools/investigation tools/task_metrics tools/aws skills/peer-check/tests"
           # cross-check は macOS 専用（/bin/zsh とファイル作成時刻を前提にする。Windows 対応は 2 段階目）
           if [ "$RUNNER_OS" = "macOS" ]; then
             suites="$suites skills/cross-check/tests"

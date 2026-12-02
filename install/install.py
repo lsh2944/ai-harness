@@ -37,7 +37,7 @@ DENY_ON_FAILURE = json.dumps({'hookSpecificOutput': {
     'permissionDecisionReason': '가드 hook을 실행하지 못했습니다(인터프리터·guard.py 확인 필요). 작업을 실행하지 않았습니다.'}},
     ensure_ascii=False)
 
-SKILLS = ('handoff', 'cross-check', 'efficient-investigation', 'task-metrics', 'prune-memory')
+SKILLS = ('handoff', 'cross-check', 'efficient-investigation', 'task-metrics', 'prune-memory', 'peer-check')
 AWS_SKILLS = ('assume-dev',)
 # 設定 sidecar を必要とする（Python からプロジェクトルート等を読む）スキル
 SKILLS_WITH_RUNTIME = ('cross-check', 'prune-memory')

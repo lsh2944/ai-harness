@@ -12,7 +12,7 @@ Shared working instructions, guard hooks, settings fragments, skills and agents 
 | `install/install.py` | Deployment tool. Dry-run by default |
 | `settings/` | Merge fragments. `claude.settings*.json` (permissions, auto-mode rules, output limits, etc.), `codex.config*.toml` (Codex defaults, override values, environment-variable exclusion list), `mcp*.json` (MCP version pins, aws-api env) |
 | `agents/` | Shared subagents `code-reviewer`, `architect`, `troubleshooter`, `script-feature`, and the per-area implementation agent template `feature-template.md` |
-| `skills/` | `handoff`, `cross-check`, `efficient-investigation`, `task-metrics`, `prune-memory`, `assume-dev` (AWS module) |
+| `skills/` | `handoff`, `cross-check`, `efficient-investigation`, `task-metrics`, `prune-memory`, `peer-check`, `assume-dev` (AWS module) |
 | `tools/` | `repo_context.py`, `investigation/`, `task_metrics/`, `aws/` (MFA credential refresh scripts, AWS module), `privacy_check.py` (pre-commit privacy check), `harness_setup.py` (helper for setup.sh) |
 | `setup.sh` / `setup.cmd` | Initial setup of a new computer (macOS/Linux / Windows). See "New computer setup" below |
 | `apply.sh` / `apply.cmd` | Apply to the installed copy (dry-run summary → `install.py --apply` confirmed by typing `apply`). See "Applying to the installed copy (apply)" below |
@@ -211,6 +211,7 @@ All tests run in temporary directories with a temporary HOME and never use real 
 python3 -m unittest discover -s hooks/tests -t hooks/tests
 python3 -m unittest discover -s install/tests -t install/tests
 python3 -m unittest discover -s skills/cross-check/tests -t skills/cross-check/tests
+python3 -m unittest discover -s skills/peer-check/tests -t skills/peer-check/tests
 python3 -m unittest discover -s tools/tests -t tools/tests
 python3 -m unittest discover -s tools/investigation -t tools/investigation
 python3 -m unittest discover -s tools/task_metrics -t tools/task_metrics
