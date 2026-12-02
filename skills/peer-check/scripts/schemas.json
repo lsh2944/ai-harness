@@ -1,0 +1,112 @@
+{
+  "ja-review": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["mode", "items", "overall"],
+    "properties": {
+      "mode": {"type": "string", "enum": ["ja-review"]},
+      "items": {"type": "array", "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "original", "suggestion", "reason", "meaning_change", "category"],
+        "properties": {
+          "id": {"type": "integer"},
+          "original": {"type": "string"},
+          "suggestion": {"type": "string"},
+          "reason": {"type": "string"},
+          "meaning_change": {"type": "boolean"},
+          "category": {"type": "string", "enum": ["typo", "style", "keigo", "terminology", "grammar", "other"]}
+        }
+      }},
+      "overall": {"type": "string"}
+    }
+  },
+  "fact-check": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["mode", "results"],
+    "properties": {
+      "mode": {"type": "string", "enum": ["fact-check"]},
+      "results": {"type": "array", "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["claim_id", "verdict", "evidence", "sources"],
+        "properties": {
+          "claim_id": {"type": "string"},
+          "verdict": {"type": "string", "enum": ["confirmed", "contradicted", "unsupported"]},
+          "evidence": {"type": "string"},
+          "sources": {"type": "array", "items": {"type": "string"}}
+        }
+      }}
+    }
+  },
+  "translate": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["mode", "items", "overall"],
+    "properties": {
+      "mode": {"type": "string", "enum": ["translate"]},
+      "items": {"type": "array", "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "paragraph", "source", "original", "suggestion", "issue", "reason", "meaning_change"],
+        "properties": {
+          "id": {"type": "integer"},
+          "paragraph": {"type": "string"},
+          "source": {"type": "string"},
+          "original": {"type": "string"},
+          "suggestion": {"type": "string"},
+          "issue": {"type": "string", "enum": ["mistranslation", "omission", "addition", "terminology", "style"]},
+          "reason": {"type": "string"},
+          "meaning_change": {"type": "boolean"}
+        }
+      }},
+      "overall": {"type": "string"}
+    }
+  },
+  "doc-review": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["mode", "items", "overall"],
+    "properties": {
+      "mode": {"type": "string", "enum": ["doc-review"]},
+      "items": {"type": "array", "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "category", "severity", "quotes", "problem", "suggestion"],
+        "properties": {
+          "id": {"type": "integer"},
+          "category": {"type": "string", "enum": ["missing", "error", "data_mismatch", "unclear", "other"]},
+          "severity": {"type": "string", "enum": ["high", "medium", "low"]},
+          "quotes": {"type": "array", "items": {"type": "string"}},
+          "problem": {"type": "string"},
+          "suggestion": {"type": "string"}
+        }
+      }},
+      "overall": {"type": "string"}
+    }
+  },
+  "prompt-review": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["mode", "items", "overall"],
+    "properties": {
+      "mode": {"type": "string", "enum": ["prompt-review"]},
+      "items": {"type": "array", "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "kind", "severity", "quotes", "problem", "scenario", "suggestion"],
+        "properties": {
+          "id": {"type": "integer"},
+          "kind": {"type": "string", "enum": ["contradiction", "ambiguity", "gap", "unverifiable", "redundancy"]},
+          "severity": {"type": "string", "enum": ["high", "medium", "low"]},
+          "quotes": {"type": "array", "items": {"type": "string"}},
+          "problem": {"type": "string"},
+          "scenario": {"type": "string"},
+          "suggestion": {"type": "string"}
+        }
+      }},
+      "overall": {"type": "string"}
+    }
+  }
+}
