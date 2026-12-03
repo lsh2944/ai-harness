@@ -9,6 +9,9 @@
                                           貼り戻された応答の形式検査
   response <file> --mode doc-review --source <文書>
   response <file> --mode prompt-review --source <指針文書>
+    追加オプション: --sheet <file>（通過時に検証シート: 指摘ごとの全一致位置と前後 1 行）、
+    translate の --pairs <分割 pairs>（そのパケットの段落だけ許す）、
+    fact-check の --claim-sources <claim_sources.json>（作成側と同じ URL を「出典重複」として表示）
   align <原文> <訳文> --out <file>         translate: 段落数・コード/URL 保存を検査し、段落番号付きの対訳を書く
   extract <docx> --out <file>             docx の本文・表をテキストに取り出す（標準ライブラリのみ）
 
@@ -23,6 +26,7 @@ import xml.etree.ElementTree as ElementTree
 import zipfile
 from collections import Counter
 from pathlib import Path
+from urllib.parse import urlsplit, urlunsplit
 
 JA_CATEGORIES = {'typo', 'style', 'keigo', 'terminology', 'grammar', 'other'}
 VERDICTS = {'confirmed', 'contradicted', 'unsupported'}
@@ -41,6 +45,16 @@ FENCE_OPEN = re.compile(r'[ \t]*(`{3,}|~{3,})')
 INLINE_CODE = re.compile(r'`[^`\n]+`')
 # 文中の URL は ASCII の URL 文字だけで切る（https://x.com에서・を参照・【】・Markdown の ) > などを含めない）
 TEXT_URL = re.compile(r"https?://[A-Za-z0-9\-._~:/?#@!$&*+,;=%]+")
+# 引用照合で残す文字。doc-review・prompt-review は空白と Markdown の * ` を無視し、ja-review・translate は空白だけ無視する
+QUOTE_KEEP = re.compile(r'[^\s*`]')
+SPACE_KEEP = re.compile(r'\S')
+# pairs.md の段落見出し（aligned_text の出力形式）
+PAIR_HEADER = re.compile(r'^=== (P[1-9][0-9]{0,8}) ===\n--- 원문 ---$', re.M)
+# 検証シートの上限（計画で承認済み）: 文脈 1 行の文字数、1 引用あたり列挙する一致位置
+SHEET_LINE_CHARS = 300
+SHEET_MAX_LOCATIONS = 10
+# 「別の 2 か所」判定で引用ごとに比べる一致位置の数（多数一致の引用で組み合わせが膨らまないように）
+PAIR_SCAN_LIMIT = 100
 
 # 明らかな仮値は検出しない
 EXAMPLE_ACCOUNT_IDS = {'123456789012'}
@@ -177,20 +191,55 @@ def check_ja_review(data, source_text=None):
     return errors
 
 
-def load_claim_ids(path, pattern=CLAIM_ID, example='C1'):
+def load_claims(path, pattern=CLAIM_ID, example='C1'):
+    """claims.json を読み、{id: 主張} を出現順で返す。"""
     data = json.loads(read_text(path))
     claims = data.get('claims') if isinstance(data, dict) else None
     if not isinstance(claims, list) or not claims:
         raise ValueError(f'claims 파일은 {{"claims": [{{"id": "{example}", "claim": "..."}}]}} 형식이어야 합니다.')
-    ids = []
+    texts = {}
     for claim in claims:
         if not isinstance(claim, dict) or not isinstance(claim.get('id'), str) or not pattern.fullmatch(claim['id']) \
                 or not isinstance(claim.get('claim'), str) or not claim['claim'].strip():
             raise ValueError(f'claims 파일 항목이 잘못되었습니다(id는 "{example}" 형식, claim은 비어 있지 않은 문자열): {claim!r}')
-        ids.append(claim['id'])
-    if len(ids) != len(set(ids)):
-        raise ValueError('claims 파일에 중복 id가 있습니다.')
-    return ids
+        if claim['id'] in texts:
+            raise ValueError('claims 파일에 중복 id가 있습니다.')
+        texts[claim['id']] = claim['claim']
+    return texts
+
+
+def load_claim_ids(path, pattern=CLAIM_ID, example='C1'):
+    return list(load_claims(path, pattern, example))
+
+
+def load_claim_sources(path):
+    """claim_sources.json（{"C1": ["https://..."]}、作成側の出典。ローカル専用）を読む。"""
+    data = json.loads(read_text(path))
+    if not isinstance(data, dict) or not all(
+            isinstance(k, str) and CLAIM_ID.fullmatch(k) and isinstance(v, list)
+            and all(isinstance(u, str) and URL.fullmatch(u) for u in v) for k, v in data.items()):
+        raise ValueError('claim_sources 파일은 {"C1": ["https://..."]} 형식이어야 합니다(출처가 없으면 빈 배열).')
+    return data
+
+
+def url_key(url):
+    """出典重複の比較用。スキーム・ホストの大文字小文字、# 以降、末尾の / を無視する（www. などは区別したまま）。"""
+    try:
+        parts = urlsplit(url.strip())
+    except ValueError:
+        return url.strip()
+    return urlunsplit((parts.scheme.lower(), parts.netloc.lower(), parts.path.rstrip('/'), parts.query, ''))
+
+
+def shared_sources(data, claim_sources):
+    """作成側と検討側が同じ URL を挙げた判定を [(claim_id, verdict, [URL])] で返す（形式検査を通った応答だけ）。"""
+    shared = []
+    for result in data['results']:
+        author = {url_key(u) for u in claim_sources.get(result['claim_id'], [])}
+        same = [u for u in result['sources'] if url_key(u) in author]
+        if same:
+            shared.append((result['claim_id'], result['verdict'], same))
+    return shared
 
 
 def coverage_errors(seen, claim_ids, label):
@@ -341,7 +390,16 @@ def aligned_text(source, translation):
     return '\n\n'.join(blocks) + '\n'
 
 
-def check_translate(data, source, translation):
+def load_pair_ids(path):
+    """分割した pairs ファイルの段落番号（=== P番号 === 見出し）を集める。"""
+    ids = PAIR_HEADER.findall(read_text(path).replace('\r\n', '\n'))
+    if not ids:
+        raise ValueError('pairs 파일에 "=== P번호 ===" 머리말이 없습니다(align 출력 또는 그 분할본을 지정하세요).')
+    return ids
+
+
+def check_translate(data, source, translation, allowed=None):
+    """allowed（段落番号の集合）を渡すと、分割送信したそのパケットにない段落への指摘を拒む。"""
     errors = []
     if not isinstance(data, dict) or data.get('mode') != 'translate':
         return ['최상위는 "mode": "translate" 를 가진 객체여야 합니다.']
@@ -375,6 +433,9 @@ def check_translate(data, source, translation):
             and int(paragraph[1:]) <= len(source)
         if not index_ok:
             errors.append(f'{where}: "paragraph" 는 P1~P{len(source)} 중 하나여야 합니다.')
+        elif allowed is not None and paragraph not in allowed:
+            index_ok = False
+            errors.append(f'{where}: {paragraph} 는 이 패킷에 없는 문단입니다(보낸 문단 {len(allowed)}개 중에서만 지적).')
         # addition は原文に対応がなく、omission は訳文に対応がなく、addition の修正は削除（空）になりうる
         fields = (('source', issue != 'addition', source), ('original', issue != 'omission', translation),
                   ('suggestion', issue != 'addition', None))
@@ -486,29 +547,93 @@ def docx_text(path):
     return '\n\n'.join(blocks) + '\n'
 
 
-def quote_key(text):
-    """doc-review・prompt-review の引用照合用。空白に加えて Markdown の強調・コード記号（* と `）も無視する
-    （検討 AI が **太字** やバッククォートを外して引用しても一致させる）。"""
-    return re.sub(r'[\s*`]+', '', text)
+def paragraph_ids(lines):
+    """行ごとの段落番号（空行区切り、コードブロック内の空行では分けない＝split_paragraphs と同じ規則）。空行は None。"""
+    ids, current, open_paragraph = [], 0, False
+    for line, in_code in walk_fences(lines):
+        if not in_code and not line.strip():
+            ids.append(None)
+            if open_paragraph:
+                current, open_paragraph = current + 1, False
+        else:
+            ids.append(current)
+            open_paragraph = True
+    return ids
+
+
+class Locator:
+    """原文の中で引用の一致位置を探す。keep に合う文字だけで照合し（空白などを無視）、一致を元の行番号に戻す。
+    within_paragraph が真なら段落（空行）をまたぐ一致は数えない（離れた 2 段落をつないだ引用を通さない）。"""
+
+    def __init__(self, text, keep, within_paragraph=True):
+        self.lines = text.splitlines()
+        self.keep = keep
+        self.within = within_paragraph
+        paragraphs = paragraph_ids(self.lines)
+        chars, self.where = [], []  # where[i]: 照合用文字 i の (行番号 0 始まり, 段落番号)
+        for number, line in enumerate(self.lines):
+            for char in keep.findall(line):
+                chars.append(char)
+                self.where.append((number, paragraphs[number]))
+        self.text = ''.join(chars)
+
+    def key(self, quote):
+        return ''.join(self.keep.findall(quote))
+
+    def find(self, quote):
+        """(一致リスト [(照合開始, 照合終了, 開始行, 終了行)], 段落をまたぐ一致だけがあったか) を返す。"""
+        key = self.key(quote)
+        spans, crossed = [], False
+        start = self.text.find(key) if key else -1
+        while start != -1:
+            first, last = self.where[start], self.where[start + len(key) - 1]
+            if self.within and first[1] != last[1]:
+                crossed = True
+            else:
+                spans.append((start, start + len(key), first[0], last[0]))
+            start = self.text.find(key, start + 1)
+        return spans, crossed
 
 
 MIN_QUOTE_CHARS = 5
 
 
-def quotes_errors(where, quotes, normalized_source, minimum):
-    """引用リストの検査。各引用は原文（空白・* ・` 無視）にそのまま含まれ、短すぎない（どこにでも一致する
-    「の」「2」のような引用を通さない）こと。"""
+def distinct_places(found):
+    """別の文字列の引用 2 つが、重ならない 2 か所に一致する組を持つか。found: [(照合キー, 一致リスト)]。"""
+    for i, (key_a, spans_a) in enumerate(found):
+        for key_b, spans_b in found[i + 1:]:
+            if key_a == key_b:
+                continue
+            for a in spans_a[:PAIR_SCAN_LIMIT]:
+                for b in spans_b[:PAIR_SCAN_LIMIT]:
+                    if a[1] <= b[0] or b[1] <= a[0]:
+                        return True
+    return False
+
+
+def quotes_errors(where, quotes, locator, minimum):
+    """引用リストの検査。各引用は原文の 1 段落の中に（空白・* ・` 無視で）そのまま含まれ、短すぎない（どこにでも
+    一致する「の」「2」のような引用を通さない）こと。2 か所が必要な種類は、別の文字列が重ならない 2 か所に一致すること。"""
     if not isinstance(quotes, list) or not all(isinstance(q, str) and q.strip() for q in quotes):
         return [f'{where}: "quotes" 는 비어 있지 않은 문자열 배열이어야 합니다.']
     errors = []
     if len(quotes) < minimum:
         errors.append(f'{where}: 원문 인용이 {minimum}개 이상 필요합니다.')
+    found = []
     for quote in quotes:
-        key = quote_key(quote)
+        key = locator.key(quote)
         if len(key) < MIN_QUOTE_CHARS:
             errors.append(f'{where}: 인용이 너무 짧습니다(공백·기호 제외 {MIN_QUOTE_CHARS}자 이상): "{quote[:40]}"')
-        elif key not in normalized_source:
+            continue
+        spans, crossed = locator.find(quote)
+        if spans:
+            found.append((key, spans))
+        elif crossed:
+            errors.append(f'{where}: 인용이 문단(빈 줄) 경계를 넘습니다. 한 문단 안의 글만 그대로 복사하세요: "{quote[:40]}"')
+        else:
             errors.append(f'{where}: 인용이 원문에 없습니다: "{quote[:40]}"')
+    if minimum >= 2 and not errors and not distinct_places(found):
+        errors.append(f'{where}: 서로 다른 두 곳을 인용해야 합니다(같은 인용의 반복·겹치는 범위는 한 곳으로 봅니다).')
     return errors
 
 
@@ -533,7 +658,7 @@ def check_quoted_items(data, source_text, mode, kind_key, kinds, two_quote_kind,
     errors = []
     if not isinstance(data.get('overall'), str):
         errors.append('"overall" 은 문자열이어야 합니다.')
-    normalized_source = quote_key(source_text)
+    locator = Locator(source_text, QUOTE_KEEP)
     seen = set()
     for index, item in enumerate(items, 1):
         where = f'items[{index}]'
@@ -555,8 +680,99 @@ def check_quoted_items(data, source_text, mode, kind_key, kinds, two_quote_kind,
             if not isinstance(item.get(key), str) or not item[key].strip():
                 errors.append(f'{where}: "{key}" 는 비어 있지 않은 문자열이어야 합니다.')
         # 矛盾・データ不整合は食い違う 2 か所を両方引用させる
-        errors += quotes_errors(where, item.get('quotes'), normalized_source, 2 if kind == two_quote_kind else 1)
+        errors += quotes_errors(where, item.get('quotes'), locator, 2 if kind == two_quote_kind else 1)
     return errors
+
+
+def paragraph_starts(text):
+    """split_paragraphs の各段落が始まる行番号（0 始まり）。"""
+    starts, previous = [], None
+    for number, paragraph in enumerate(paragraph_ids(text.splitlines())):
+        if paragraph is not None and paragraph != previous:
+            starts.append(number)
+            previous = paragraph
+    return starts
+
+
+def clip(line):
+    return line if len(line) <= SHEET_LINE_CHARS else line[:SHEET_LINE_CHARS] + '…'
+
+
+def location_block(locator, quote, offset=0):
+    """1 引用のすべての一致位置（列挙は最大 SHEET_MAX_LOCATIONS か所）と前後 1 行の文脈。
+    offset は行番号に足す値（translate で段落の開始行を足す）。"""
+    spans, _ = locator.find(quote)
+    if not spans:
+        return ['  - 위치: 찾지 못함']
+
+    def label(span):
+        first, last = span[2] + 1 + offset, span[3] + 1 + offset
+        return f'L{first}' if first == last else f'L{first}-L{last}'
+
+    shown = spans[:SHEET_MAX_LOCATIONS]
+    head = ', '.join(label(s) for s in shown)
+    if len(spans) > len(shown):
+        head += f' 외 {len(spans) - len(shown)}곳'
+    lines = ['  - 위치: ' + (f'다중 일치 {len(spans)}곳: ' if len(spans) > 1 else '') + head]
+    for span in shown:
+        low, high = max(0, span[2] - 1), min(len(locator.lines) - 1, span[3] + 1)
+        lines.append(f'  - {label(span)} 문맥:')
+        lines += [f'    L{n + 1 + offset}| {clip(locator.lines[n])}' for n in range(low, high + 1)]
+    return lines
+
+
+def sheet_text(mode, data, source_text=None, translation_text=None, claims=None, claim_sources=None):
+    """形式検査を通った応答の検証シート（実行エンジンが原文全体を読み直さずに指摘を確かめるための資料）。"""
+    out = [f'# 검증 시트 ({mode})', '',
+           '형식 검사를 통과한 응답의 지적별 내용·위치·문맥이다. 줄 번호는 검사에 준 파일 기준이다. '
+           '누락·규칙 충돌·재계산처럼 이 범위로 판단할 수 없으면 원문을 더 읽는다.', '']
+    if mode == 'fact-check':
+        shared = {cid: urls for cid, _, urls in shared_sources(data, claim_sources)} if claim_sources is not None else {}
+        for result in data['results']:
+            cid = result['claim_id']
+            out.append(f'## {cid} · {result["verdict"]}' + (' · 출처 중복' if cid in shared else ''))
+            if claims and cid in claims:
+                out.append(f'- 주장: {claims[cid]}')
+            out.append(f'- 근거: {result["evidence"]}')
+            out.append('- 검토 쪽 출처: ' + (', '.join(result['sources']) or '없음'))
+            if claim_sources is not None:
+                out.append('- 작성 쪽 출처: ' + (', '.join(claim_sources.get(cid, [])) or '없음'))
+            if cid in shared:
+                out.append('- 같은 URL: ' + ', '.join(shared[cid]))
+            out.append('')
+        return '\n'.join(out)
+    if mode == 'translate':
+        sides = (('원문', 'source', split_paragraphs(source_text), paragraph_starts(source_text)),
+                 ('번역', 'original', split_paragraphs(translation_text), paragraph_starts(translation_text)))
+    else:
+        # ja-review は検査と同じく段落をまたぐ一致も数える
+        locator = Locator(source_text, SPACE_KEEP, within_paragraph=False) if mode == 'ja-review' \
+            else Locator(source_text, QUOTE_KEEP)
+    for item in data['items']:
+        if mode in ('doc-review', 'prompt-review'):
+            kind = item['category'] if mode == 'doc-review' else item['kind']
+            out.append(f'## #{item["id"]} · {kind} · {item["severity"]}')
+            keys = ('problem', 'scenario', 'suggestion') if mode == 'prompt-review' else ('problem', 'suggestion')
+            out += [f'- {key}: {item[key]}' for key in keys]
+            for number, quote in enumerate(item['quotes'], 1):
+                out.append(f'- 인용 {number}: {clip(quote)}')
+                out += location_block(locator, quote)
+        elif mode == 'ja-review':
+            out.append(f'## #{item["id"]} · {item["category"]} · meaning_change={str(item["meaning_change"]).lower()}')
+            out += [f'- {key}: {item[key]}' for key in ('original', 'suggestion', 'reason')]
+            out += location_block(locator, item['original'])
+        else:
+            index = int(item['paragraph'][1:]) - 1
+            out.append(f'## #{item["id"]} · {item["paragraph"]} · {item["issue"]} · '
+                       f'meaning_change={str(item["meaning_change"]).lower()}')
+            out += [f'- {key}: {item[key]}' for key in ('source', 'original', 'suggestion', 'reason')]
+            for label, key, paragraphs, starts in sides:
+                if item[key].strip():
+                    out.append(f'- {label} 위치:')
+                    out += location_block(Locator(paragraphs[index], SPACE_KEEP, within_paragraph=False),
+                                          item[key], offset=starts[index])
+        out.append('')
+    return '\n'.join(out)
 
 
 def summarize(mode, data):
@@ -603,6 +819,9 @@ def main(argv=None):
     response.add_argument('--source', help='ja-review·translate·doc-review·prompt-review: 원문(인용 일치 확인)')
     response.add_argument('--translation', help='translate: 번역문(인용·문단 확인)')
     response.add_argument('--claims', help='fact-check: 주장 목록 JSON(누락·미지 id 확인)')
+    response.add_argument('--claim-sources', help='fact-check: 작성 쪽 출처 JSON(같은 URL을 출처 중복으로 표시)')
+    response.add_argument('--pairs', help='translate: 나눠 보낸 패킷의 pairs 파일(그 패킷의 문단만 허용)')
+    response.add_argument('--sheet', help='통과 시 지적별 위치·문맥을 적은 검증 시트를 쓸 파일')
     extract = sub.add_parser('extract', help='docx 본문·표를 텍스트로 추출')
     extract.add_argument('docx')
     extract.add_argument('--out', required=True, help='추출한 텍스트를 쓸 파일')
@@ -651,25 +870,37 @@ def main(argv=None):
             for number, kind, value in findings:
                 print(f'  line {number}: {kind}: {value}')
             return 2
-        allowed = {'ja-review': {'source'}, 'fact-check': {'claims'}, 'translate': {'source', 'translation'},
-                   'doc-review': {'source'}, 'prompt-review': {'source'}}
+        allowed = {'ja-review': {'source'}, 'fact-check': {'claims', 'claim_sources'},
+                   'translate': {'source', 'translation', 'pairs'}, 'doc-review': {'source'}, 'prompt-review': {'source'}}
         required = {'translate': {'source', 'translation'}, 'doc-review': {'source'}, 'prompt-review': {'source'}}
-        given = {k for k in ('source', 'translation', 'claims') if getattr(args, k)}
+        if args.sheet and args.mode == 'ja-review':
+            required['ja-review'] = {'source'}  # 位置を示すには原文が要る
+        given = {k for k in ('source', 'translation', 'claims', 'claim_sources', 'pairs') if getattr(args, k)}
         extra = given - allowed[args.mode]
         if extra:
-            raise UsageError(f'{args.mode} 에서는 --{", --".join(sorted(extra))} 를 쓸 수 없습니다.')
+            raise UsageError(f'{args.mode} 에서는 --{", --".join(sorted(k.replace("_", "-") for k in extra))} '
+                             '를 쓸 수 없습니다.')
         lacking = required.get(args.mode, set()) - given
         if lacking:
-            raise UsageError(f'{args.mode} 는 --{", --".join(sorted(lacking))} 가 필요합니다.')
+            raise UsageError(f'{args.mode} 는 --{", --".join(sorted(lacking))} 가 필요합니다'
+                             f'{"(--sheet 사용 시)" if args.mode == "ja-review" else ""}.')
+        if args.sheet:
+            inputs = [args.file] + [getattr(args, k) for k in sorted(given)]
+            if Path(args.sheet).resolve() in {Path(p).resolve() for p in inputs}:
+                raise UsageError('--sheet 가 입력 파일과 같습니다. 다른 경로를 지정하세요.')
         source = read_text(args.source) if args.source else None
         translation = read_text(args.translation) if args.translation else None
+        source_text, translation_text = source, translation
+        allowed_pairs = set(load_pair_ids(args.pairs)) if args.pairs else None
+        claims = load_claims(args.claims) if args.claims else None
+        claim_sources = load_claim_sources(args.claim_sources) if args.claim_sources else None
         if args.mode == 'translate':
             source, translation = split_paragraphs(source), split_paragraphs(translation)
             if len(source) != len(translation):
                 # 応答ではなく入力ファイルの組の問題なので、検討 AI への再要求ではなく入力エラーにする
                 raise UsageError(f'원문({len(source)})과 번역({len(translation)})의 문단 수가 다릅니다. '
                                  'align을 통과한 같은 파일 쌍을 지정하세요.')
-        claim_ids = load_claim_ids(args.claims) if args.claims else None
+        claim_ids = list(claims) if claims is not None else None
     except (OSError, ValueError, UsageError) as error:
         print(f'ERROR: {error}', file=sys.stderr)
         return 1
@@ -680,7 +911,7 @@ def main(argv=None):
         print(f'INVALID response: {error}')
         return 2
     if args.mode == 'translate':
-        errors = check_translate(data, source, translation)
+        errors = check_translate(data, source, translation, allowed_pairs)
     elif args.mode == 'ja-review':
         errors = check_ja_review(data, source)
     elif args.mode == 'doc-review':
@@ -695,6 +926,18 @@ def main(argv=None):
             print(f'  - {error}')
         return 2
     print(summarize(args.mode, data))
+    if claim_sources is not None:
+        shared = shared_sources(data, claim_sources)
+        if shared:
+            print('출처 중복(작성 쪽과 같은 URL): ' + ', '.join(f'{cid}({verdict})' for cid, verdict, _ in shared))
+    if args.sheet:
+        try:
+            Path(args.sheet).write_text(sheet_text(args.mode, data, source_text, translation_text, claims,
+                                                   claim_sources) + '\n', encoding='utf-8')
+        except OSError as error:
+            print(f'ERROR: 검증 시트를 쓰지 못했습니다: {error}', file=sys.stderr)
+            return 1
+        print(f'검증 시트: {args.sheet}')
     return 0
 
 

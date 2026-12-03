@@ -3,6 +3,7 @@ import io
 import json
 import sys
 import tempfile
+import time
 import unittest
 from contextlib import redirect_stdout, redirect_stderr
 from pathlib import Path
@@ -632,6 +633,224 @@ class PromptReviewTest(Base):
     def test_unhashable_values(self):
         code, out, _ = self.check([self.item(kind=['gap'], severity={'a': 1}, quotes=[['x']])])
         self.assertEqual(code, 2, out)
+
+    def test_contradiction_with_same_quote_twice_rejected(self):
+        code, out, _ = self.check([self.item(quotes=['모드가 빠지면 묻는다.', '모드가 빠지면 묻는다.'])])
+        self.assertEqual(code, 2, out)
+        self.assertIn('서로 다른 두 곳', out)
+
+
+class QuotePlacementTest(DocReviewTest):
+    """2 か所引用の別位置要件と段落をまたぐ引用の拒否（doc-review で確認。prompt-review も同じ検査を使う）。"""
+
+    def test_same_quote_twice_rejected(self):
+        code, out, _ = self.check([self.item(quotes=['0.380%へ87.1%削減した', '0.380%へ87.1%削減した'])])
+        self.assertEqual(code, 2, out)
+        self.assertIn('서로 다른 두 곳', out)
+
+    def test_overlapping_quotes_rejected(self):
+        code, out, _ = self.check([self.item(quotes=['0.380%へ87.1%削減した', '87.1%削減した'])])
+        self.assertEqual(code, 2, out)
+        self.assertIn('서로 다른 두 곳', out)
+
+    def test_repeated_phrase_with_other_quote_passes(self):
+        self.source = self.write('doc.md', '売上は100万円である。\n\n売上は100万円である。\n\n合計は120万円である。\n')
+        code, out, _ = self.check([self.item(quotes=['売上は100万円', '合計は120万円'])])
+        self.assertEqual(code, 0, out)
+
+    def test_quote_spanning_paragraphs_rejected(self):
+        self.source = self.write('doc.md', '第一段落の終わりです。\n\n第二段落の始まりです。\n')
+        item = self.item(category='unclear', severity='low', quotes=['終わりです。第二段落'])
+        code, out, _ = self.check([item])
+        self.assertEqual(code, 2, out)
+        self.assertIn('문단(빈 줄) 경계', out)
+
+    def test_quote_across_line_break_in_same_paragraph_passes(self):
+        item = self.item(category='unclear', severity='low', quotes=['85.0%削減 |\n対象は14走行'])
+        code, out, _ = self.check([item])
+        self.assertEqual(code, 0, out)
+
+    def test_blank_line_inside_code_block_does_not_split(self):
+        self.source = self.write('doc.md', '```text\n設定値は 10\n\n上限は 20\n```\n')
+        item = self.item(category='unclear', severity='low', quotes=['設定値は10上限は20'])
+        code, out, _ = self.check([item])
+        self.assertEqual(code, 0, out)
+
+    def test_many_matches_scale(self):
+        self.source = self.write('doc.md', 'abcdef' * 25000 + '\n\nxyz12345\n')
+        item = self.item(quotes=['abcdefabcdef', 'xyz12345'])
+        started = time.monotonic()
+        code, out, _ = self.check([item])
+        self.assertEqual(code, 0, out)
+        self.assertLess(time.monotonic() - started, 5)
+
+
+class TranslatePairsTest(TranslateTest):
+    def pairs(self, *numbers):
+        blocks = [f'=== P{n} ===\n--- 원문 ---\n원문\n--- 번역 ---\nsource' for n in numbers]
+        return self.write('pairs.part1.md', '\n\n'.join(blocks) + '\n')
+
+    def check_part(self, items, pairs):
+        path = self.write('r.md', fenced({'mode': 'translate', 'items': items, 'overall': 'ok'}))
+        return self.run_main('response', path, '--mode', 'translate', '--source', self.source,
+                             '--translation', self.translation, '--pairs', pairs)
+
+    def test_paragraph_in_part_passes(self):
+        code, out, _ = self.check_part([self.item()], self.pairs(3, 4))
+        self.assertEqual(code, 0, out)
+
+    def test_paragraph_outside_part_rejected(self):
+        code, out, _ = self.check_part([self.item()], self.pairs(1, 2))
+        self.assertEqual(code, 2, out)
+        self.assertIn('이 패킷에 없는 문단', out)
+
+    def test_pairs_without_headers_is_input_error(self):
+        code, _, err = self.check_part([self.item()], self.write('pairs.part1.md', '머리말 없음\n'))
+        self.assertEqual(code, 1)
+        self.assertIn('머리말', err)
+
+    def test_pairs_only_for_translate(self):
+        path = self.write('r.md', '{}')
+        code, _, err = self.run_main('response', path, '--mode', 'doc-review', '--source', self.source,
+                                     '--pairs', self.pairs(1))
+        self.assertEqual(code, 1)
+        self.assertIn('--pairs', err)
+
+
+class SharedSourceTest(FactCheckTest):
+    def run_with_sources(self, results, sources):
+        path = self.write('r.md', fenced({'mode': 'fact-check', 'results': results}))
+        sources_path = self.write('claim_sources.json', json.dumps(sources))
+        return self.run_main('response', path, '--mode', 'fact-check', '--claims', self.claims,
+                             '--claim-sources', sources_path)
+
+    def test_same_url_after_normalization_is_flagged(self):
+        sources = {'C1': ['https://Example.COM/a/#top'], 'C2': []}
+        code, out, _ = self.run_with_sources([self.result('C1'), self.result('C2')], sources)
+        self.assertEqual(code, 0, out)
+        self.assertIn('출처 중복', out)
+        self.assertIn('C1(confirmed)', out)
+        self.assertNotIn('C2(', out)
+
+    def test_different_url_not_flagged(self):
+        sources = {'C1': ['https://example.com/b'], 'C2': ['https://www.example.com/a']}
+        code, out, _ = self.run_with_sources([self.result('C1'), self.result('C2')], sources)
+        self.assertEqual(code, 0, out)
+        self.assertNotIn('출처 중복', out)
+
+    def test_broken_sources_file_is_input_error(self):
+        code, _, err = self.run_with_sources([self.result('C1'), self.result('C2')], {'C1': 'https://x.example.com'})
+        self.assertEqual(code, 1)
+        self.assertIn('claim_sources', err)
+
+    def test_claim_sources_only_for_fact_check(self):
+        path = self.write('r.md', '{}')
+        sources_path = self.write('claim_sources.json', '{}')
+        code, _, err = self.run_main('response', path, '--mode', 'ja-review', '--claim-sources', sources_path)
+        self.assertEqual(code, 1)
+        self.assertIn('--claim-sources', err)
+
+
+class SheetTest(Base):
+    def doc_item(self, **override):
+        item = {'id': 1, 'category': 'data_mismatch', 'severity': 'high',
+                'quotes': ['0.380%へ87.1%削減した', '0.380% | 85.0%削減'],
+                'problem': '87.1%와 85.0%가 다름', 'suggestion': '표를 고친다'}
+        item.update(override)
+        return item
+
+    def run_doc(self, items, source_text=REPORT, sheet='sheet.md'):
+        source = self.write('doc.md', source_text)
+        path = self.write('r.md', fenced({'mode': 'doc-review', 'items': items, 'overall': 'ok'}))
+        sheet_path = str(self.dir / sheet)
+        code, out, err = self.run_main('response', path, '--mode', 'doc-review', '--source', source,
+                                       '--sheet', sheet_path)
+        return code, out, err, Path(sheet_path)
+
+    def test_doc_review_sheet_has_locations_and_context(self):
+        code, out, _, sheet = self.run_doc([self.doc_item()])
+        self.assertEqual(code, 0, out)
+        text = sheet.read_text(encoding='utf-8')
+        self.assertIn('## #1 · data_mismatch · high', text)
+        self.assertIn('- problem: 87.1%와 85.0%가 다름', text)
+        self.assertIn('  - 위치: L3\n', text)
+        self.assertIn('  - 위치: L5\n', text)
+        self.assertIn('    L2| \n', text)
+        self.assertIn('    L4| | 設定 | A | B | 削減 |', text)
+        self.assertIn('    L6| 対象は14走行である。', text)
+
+    def test_multiple_matches_listed_up_to_limit(self):
+        source = ''.join(f'行{n}: 同じ説明文です。\n\n' for n in range(12)) + '別の記述です。\n'
+        item = self.doc_item(category='unclear', severity='low', quotes=['同じ説明文です。'])
+        code, out, _, sheet = self.run_doc([item], source)
+        self.assertEqual(code, 0, out)
+        text = sheet.read_text(encoding='utf-8')
+        self.assertIn('다중 일치 12곳: L1, L3,', text)
+        self.assertIn('외 2곳', text)
+        self.assertEqual(text.count(' 문맥:'), validate.SHEET_MAX_LOCATIONS)
+
+    def test_long_context_line_is_clipped(self):
+        source = 'あ' * 400 + '対象の記述です。\n'
+        item = self.doc_item(category='unclear', severity='low', quotes=['対象の記述です。'])
+        code, out, _, sheet = self.run_doc([item], source)
+        self.assertEqual(code, 0, out)
+        line = next(l for l in sheet.read_text(encoding='utf-8').splitlines() if l.startswith('    L1| '))
+        self.assertEqual(line, '    L1| ' + 'あ' * validate.SHEET_LINE_CHARS + '…')
+
+    def test_no_sheet_when_invalid(self):
+        code, out, _, sheet = self.run_doc([self.doc_item(quotes=['문서에 없는 긴 문장', '0.380%へ87.1%削減した'])])
+        self.assertEqual(code, 2, out)
+        self.assertFalse(sheet.exists())
+
+    def test_sheet_must_not_overwrite_inputs(self):
+        source = self.write('doc.md', REPORT)
+        path = self.write('r.md', fenced({'mode': 'doc-review', 'items': [], 'overall': 'ok'}))
+        code, _, err = self.run_main('response', path, '--mode', 'doc-review', '--source', source, '--sheet', source)
+        self.assertEqual(code, 1)
+        self.assertIn('--sheet', err)
+        self.assertEqual(Path(source).read_text(encoding='utf-8'), REPORT)
+
+    def test_ja_review_sheet_requires_source(self):
+        path = self.write('r.md', fenced({'mode': 'ja-review', 'items': [ja_item()], 'overall': 'ok'}))
+        code, _, err = self.run_main('response', path, '--mode', 'ja-review', '--sheet', str(self.dir / 's.md'))
+        self.assertEqual(code, 1)
+        self.assertIn('--source', err)
+        source = self.write('ja.md', '# 手順\n\n最初に設定を\n行います。\n')
+        code, out, _ = self.run_main('response', path, '--mode', 'ja-review', '--source', source,
+                                     '--sheet', str(self.dir / 's.md'))
+        self.assertEqual(code, 0, out)
+        text = (self.dir / 's.md').read_text(encoding='utf-8')
+        self.assertIn('## #1 · style · meaning_change=false', text)
+        self.assertIn('  - 위치: L3-L4\n', text)
+
+    def test_translate_sheet_uses_file_line_numbers(self):
+        source = self.write('source.md', SOURCE_DOC)
+        translation = self.write('translation.md', TRANSLATION_DOC)
+        item = {'id': 1, 'paragraph': 'P4', 'source': '설정 파일은 두 개입니다.',
+                'original': 'There are two configuration files.', 'suggestion': 'There are two config files.',
+                'issue': 'style', 'reason': '간결', 'meaning_change': False}
+        path = self.write('r.md', fenced({'mode': 'translate', 'items': [item], 'overall': 'ok'}))
+        code, out, _ = self.run_main('response', path, '--mode', 'translate', '--source', source,
+                                     '--translation', translation, '--sheet', str(self.dir / 's.md'))
+        self.assertEqual(code, 0, out)
+        text = (self.dir / 's.md').read_text(encoding='utf-8')
+        self.assertIn('- 원문 위치:\n  - 위치: L11\n', text)
+        self.assertIn('    L11| 설정 파일은 두 개입니다.', text)
+        self.assertIn('    L11| There are two configuration files.', text)
+
+    def test_fact_check_sheet_shows_claims_and_shared_sources(self):
+        claims = self.write('claims.json', json.dumps({'claims': [{'id': 'C1', 'claim': 'A는 1990년에 개업했다.'}]},
+                                                       ensure_ascii=False))
+        sources = self.write('claim_sources.json', json.dumps({'C1': ['https://example.com/a']}))
+        result = {'claim_id': 'C1', 'verdict': 'confirmed', 'evidence': '확인', 'sources': ['https://example.com/a/']}
+        path = self.write('r.md', fenced({'mode': 'fact-check', 'results': [result]}))
+        code, out, _ = self.run_main('response', path, '--mode', 'fact-check', '--claims', claims,
+                                     '--claim-sources', sources, '--sheet', str(self.dir / 's.md'))
+        self.assertEqual(code, 0, out)
+        text = (self.dir / 's.md').read_text(encoding='utf-8')
+        self.assertIn('## C1 · confirmed · 출처 중복', text)
+        self.assertIn('- 주장: A는 1990년에 개업했다.', text)
+        self.assertIn('- 같은 URL: https://example.com/a/', text)
 
 
 if __name__ == '__main__':
