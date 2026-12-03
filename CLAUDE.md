@@ -24,6 +24,7 @@
 - **템플릿 변수 충돌:** 설치기는 스킬 안 `.md`·`.yaml`의 `{{대문자_변수}}`를 치환하고, 정의되지 않은 변수가 있으면 설치 전체가 실패한다(`install/install.py` `render`). 프롬프트 템플릿의 자리표시는 `<<<NAME>>>`처럼 다른 표기를 쓴다. 쓸 수 있는 변수 예: `{{PY}}`·`{{SKILL_DIR}}`.
 - **워크플로 파일 push 권한:** `.github/workflows/` 아래 파일을 바꾸는 push는 토큰에 Workflows: Read and write 권한이 따로 필요하다(없으면 "refusing to allow a Personal Access Token ... without `workflow` scope"로 거부). 브라우저 로그인과 무관하며, 권한 추가는 사용자가 한다(2026-12-02 이 Mac 토큰에 추가됨).
 - **Codex CLI를 호출하는 스킬:** cross-check 단일 호출의 안전장치(비활성 `-c` 키, 허용 이벤트, 훅 거부 감시, 신호 처리 `signal_guard`, 프로세스 그룹 정리 `stop_group`(macOS EPERM 처리), 로그·결과 크기 상한)를 빠짐없이 옮기고, 값이 같은지 parity 테스트로 고정한다(peer-check `tests/test_codex_review.py`). `codex exec`의 웹 검색은 기본으로 꺼져 있어 `--search`를 `exec` **앞에** 둬야 켜진다(2026-12-02 peer-check fact-check 실호출로 web_search 이벤트·훅 통과 확인).
+- **Codex 호출 비용 구조(2026-12-03 peer-check 실측 4건):** 도구 없는 `codex exec` 1회는 패킷이 1.5~2.4천 자여도 입력이 약 1.8만 토큰이라 고정분이 대부분이다(패킷 차이 850자에 입력 차이 약 480토큰). 몇 분 간격의 별도 `--ephemeral` 실행 사이에 `cached_input_tokens`는 0이었다(재요청 순서를 바꿔 캐시를 노리는 안은 효과 근거 없음). fact-check(`--search`)는 같은 크기 패킷에서 입력 약 20만(캐시 16.5만)으로 다른 모드의 약 10배다. 작은 문서는 호출 수를 줄이는 쪽이, 긴 문서 분할은 호출 수가 늘어나는 비용을 함께 따져야 한다.
 - **검사 스크립트 정규식:** 긴 한 줄 입력에서 앞뒤 가변 길이 반복을 겹치면 처리 시간이 폭발한다(peer-check `validate.py`에서 실제 발생). 길이 상한을 두거나 정규식과 Python 판정을 나누고, 긴 입력 시간 상한 테스트를 함께 둔다.
 
 ## 설치본 반영 안내
