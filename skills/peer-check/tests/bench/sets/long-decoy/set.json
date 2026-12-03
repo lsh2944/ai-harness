@@ -1,0 +1,24 @@
+{
+ "note": "3차(2026-12-03): 긴 문서(doc-review는 gen_long_report.py가 생성) + 함정 문장. 측정 당시 생성기에는 전월 평균·반올림·주 구분 오류가 있었고 Codex가 이를 실제 결함으로 지적했다(현재 생성기는 수정됨). Codex 검출 8/8·6/6, 함정 오판 0, 시트 -53%",
+ "generated": {"doc-review": "gen_long_report"},
+ "fill": {
+  "doc-review": {"CONTEXT": "遠隔監視車両の通信品質に関する月次報告書、読者は運用部門の管理者"},
+  "ja-review": {"TERMS": ""}
+ },
+ "key": {
+  "ja-review": {"defects": [
+   {"id": "J1", "anchors": ["早急に保守窓口へ連絡する。"], "expect": "keigo", "note": "である調混在"},
+   {"id": "J2", "anchors": ["確認して頂だきます"], "expect": "typo", "note": "衍字"},
+   {"id": "J3", "anchors": ["シュミレーション環境"], "expect": "typo", "note": "シミュレーション"},
+   {"id": "J4", "anchors": ["おっしゃられた"], "expect": "keigo", "note": "二重敬語"},
+   {"id": "J5", "anchors": ["すぐに来れない"], "expect": "grammar", "note": "ら抜き"},
+   {"id": "J6", "anchors": ["改善の余知がある"], "expect": "typo", "note": "余地"}
+  ], "decoys": [
+   {"id": "X1", "anchors": ["上記以外の機器は"], "note": "以外は正しい"},
+   {"id": "X2", "anchors": ["「点検は必ず二人で行うこと」"], "note": "引用内の常体"},
+   {"id": "X3", "anchors": ["錆が見られる場合"], "note": "ら抜きではない"},
+   {"id": "X4", "anchors": ["関係者以外は立ち入れません"], "note": "五段動詞の可能形"},
+   {"id": "X5", "anchors": ["保守窓口にて承ります"], "note": "正しい謙譲語"}
+  ]}
+ }
+}

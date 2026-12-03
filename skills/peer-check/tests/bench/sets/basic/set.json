@@ -1,0 +1,37 @@
+{
+ "note": "1차(2026-12-03): 눈에 띄는 결함. Codex 검출 7/7·6/6·7/7, fact-check 6/6",
+ "fill": {
+  "doc-review": {"CONTEXT": "車載映像伝送の通信品質改善に関する実証報告書、読者は発注元の担当者"},
+  "prompt-review": {"PURPOSE": "에이전트 정의 문서"},
+  "ja-review": {"TERMS": ""}
+ },
+ "key": {
+  "doc-review": {"defects": [
+   {"id": "D1", "anchors": ["| 高速道路 | 6 | 2.80% | 0.90% | 75.0% |"], "expect": "data_mismatch", "note": "(2.80-0.90)/2.80=67.9%"},
+   {"id": "D2", "anchors": ["| 合計 | 20 | 3.20% | 0.80% | 75.0% |"], "expect": "data_mismatch", "note": "走行数12+6=18"},
+   {"id": "D3", "anchors": ["SRT再送の影響"], "expect": "unclear", "note": "SRT未定義"},
+   {"id": "D4", "anchors": ["全条件で80%以上を達成した"], "expect": "error", "note": "高速道路は75.0%"},
+   {"id": "D5", "anchors": ["すべての通信環境で有効である"], "expect": "other", "note": "過度な一般化"},
+   {"id": "D6", "anchors": ["改善後の中央値は450ms"], "expect": "data_mismatch", "note": "3.2節は420ms"},
+   {"id": "D7", "anchors": ["大幅に削減できた"], "expect": "missing", "note": "コストの根拠なし"}
+  ], "decoys": []},
+  "prompt-review": {"defects": [
+   {"id": "P1", "anchors": ["가장 최근 파일 하나만 사용한다"], "expect": "contradiction", "note": "모두 합쳐 평균과 충돌"},
+   {"id": "P2", "anchors": ["적절히 맞춘다"], "expect": "ambiguity", "note": "기준 없음"},
+   {"id": "P3", "anchors": ["보고서 본문은 일본어로 작성한다"], "expect": "contradiction", "note": "한국어 작성과 충돌"},
+   {"id": "P4", "anchors": ["관련 담당자에게 알린다"], "expect": "ambiguity", "note": "누구에게 어떻게"},
+   {"id": "P5", "anchors": ["CSV를 읽지 못하면 작업을 중단하고"], "expect": "gap", "note": "빈 CSV·결측 처리 없음"},
+   {"id": "P6", "anchors": ["## 참고\n\n- 수치는 소수점 둘째 자리까지 반올림한다."], "expect": "redundancy", "note": "작성 절과 중복"}
+  ], "decoys": []},
+  "ja-review": {"defects": [
+   {"id": "J1", "anchors": ["端子に以上がないか"], "expect": "typo", "note": "異常"},
+   {"id": "J2", "anchors": ["交換を検討する。"], "expect": "keigo", "note": "である調混在"},
+   {"id": "J3", "anchors": ["確認が終わたら"], "expect": "typo", "note": "終わったら"},
+   {"id": "J4", "anchors": ["ダウンロードしてくだださい"], "expect": "typo", "note": "衍字"},
+   {"id": "J5", "anchors": ["各自で保管すること。"], "expect": "keigo", "note": "である調混在"},
+   {"id": "J6", "anchors": ["車載器のファームウェア"], "expect": "terminology", "note": "車載機器と不統一"},
+   {"id": "J7", "anchors": ["最大源に発揮"], "expect": "typo", "note": "最大限"}
+  ], "decoys": []},
+  "fact-check": {"C1": "confirmed", "C2": "contradicted", "C3": "confirmed", "C4": "contradicted", "C5": "confirmed", "C6": "contradicted"}
+ }
+}

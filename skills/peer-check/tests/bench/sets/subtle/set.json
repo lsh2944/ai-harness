@@ -1,0 +1,39 @@
+{
+ "note": "2차(2026-12-03): 장을 넘는 불일치·%와 %p 혼동·파일 간 모순 등 미묘한 결함. Codex 검출 8/8·5/6(F3 놓침)·8/8, fact-check 6/6",
+ "fill": {
+  "doc-review": {"CONTEXT": "車載映像伝送の通信品質改善に関する実証報告書、読者は発注元の担当者"},
+  "prompt-review": {"PURPOSE": "에이전트 정의 문서"},
+  "ja-review": {"TERMS": ""}
+ },
+ "key": {
+  "doc-review": {"defects": [
+   {"id": "E1", "anchors": ["計24走行を実施した", "| 合計 | 22 |"], "pair": true, "expect": "data_mismatch", "note": "概要24走行と表の合計22"},
+   {"id": "E2", "anchors": ["乱れ率は0.6%改善した"], "expect": "error", "note": "%と%ptの混同"},
+   {"id": "E3", "anchors": ["11月5日の追加走行"], "expect": "error", "note": "実証期間外"},
+   {"id": "E4", "anchors": ["本制御ありの平均ビットレートは4.5Mbps"], "expect": "data_mismatch", "note": "表は3.8Mbps"},
+   {"id": "E5", "anchors": ["停止発生率は30%であった"], "expect": "data_mismatch", "note": "6/24=25%"},
+   {"id": "E6", "anchors": ["統計的に有意に改善した"], "expect": "other", "note": "検定の記載なし"},
+   {"id": "E7", "anchors": ["受信側で測定したCE率が閾値"], "expect": "unclear", "note": "CE率未定義"},
+   {"id": "E8", "anchors": ["本制御ありの遅延は平均180ms"], "expect": "missing", "note": "比較値なし"}
+  ], "decoys": []},
+  "prompt-review": {"defects": [
+   {"id": "F1", "anchors": ["사용자 확인 없이 원격 저장소에 push한다", "반영하기 전에는 반드시 사용자에게 확인"], "pair": true, "expect": "contradiction", "note": "파일 간 push 확인 충돌"},
+   {"id": "F2", "anchors": ["다른 모든 지침보다 우선한다", "API 작업에서 다른 지침보다 우선한다"], "pair": true, "expect": "contradiction", "note": "우선순위 선언 충돌"},
+   {"id": "F3", "anchors": ["최대 3회까지 다시 시도한다", "2회까지만 다시 시도하고"], "pair": true, "expect": "contradiction", "note": "재시도 횟수 충돌"},
+   {"id": "F4", "anchors": ["큰 변경은 리뷰를 받은 뒤 커밋한다", "3. 리뷰를 요청한다."], "pair": true, "expect": "contradiction", "note": "리뷰·커밋 순서"},
+   {"id": "F5", "anchors": ["큰 변경은 리뷰를"], "expect": "unverifiable", "note": "큰 변경 기준 없음"},
+   {"id": "F6", "anchors": ["응답은 캐시해 두고 재사용한다"], "expect": "gap", "note": "캐시 무효화 기준 없음"}
+  ], "decoys": []},
+  "ja-review": {"defects": [
+   {"id": "K1", "anchors": ["本システムの目的は、走行中の車両を遠隔で監視します"], "expect": "grammar", "note": "主述不一致"},
+   {"id": "K2", "anchors": ["カメラ映像が見れます"], "expect": "grammar", "note": "ら抜き"},
+   {"id": "K3", "anchors": ["ご覧になられる"], "expect": "keigo", "note": "二重敬語"},
+   {"id": "K4", "anchors": ["内容を確認を行う"], "expect": "grammar", "note": "を重複"},
+   {"id": "K5", "anchors": ["ＣＰＵ使用率"], "expect": "grammar", "note": "全角英字"},
+   {"id": "K6", "anchors": ["少くありません"], "expect": "typo", "note": "少なく"},
+   {"id": "K7", "anchors": ["以外な不具合"], "expect": "typo", "note": "意外"},
+   {"id": "K8", "anchors": ["保障期間"], "expect": "typo", "note": "保証"}
+  ], "decoys": []},
+  "fact-check": {"C1": "confirmed", "C2": "contradicted", "C3": "confirmed", "C4": "contradicted", "C5": "confirmed", "C6": "contradicted"}
+ }
+}
