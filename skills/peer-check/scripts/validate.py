@@ -19,8 +19,10 @@
 """
 import argparse
 import json
+import os
 import re
 import sys
+import tempfile
 import textwrap
 import xml.etree.ElementTree as ElementTree
 import zipfile
@@ -53,8 +55,6 @@ PAIR_HEADER = re.compile(r'^=== (P[1-9][0-9]{0,8}) ===\n--- 원문 ---$', re.M)
 # 検証シートの上限（計画で承認済み）: 文脈 1 行の文字数、1 引用あたり列挙する一致位置
 SHEET_LINE_CHARS = 300
 SHEET_MAX_LOCATIONS = 10
-# 「別の 2 か所」判定で引用ごとに比べる一致位置の数（多数一致の引用で組み合わせが膨らまないように）
-PAIR_SCAN_LIMIT = 100
 
 # 明らかな仮値は検出しない
 EXAMPLE_ACCOUNT_IDS = {'123456789012'}
@@ -206,10 +206,6 @@ def load_claims(path, pattern=CLAIM_ID, example='C1'):
             raise ValueError('claims 파일에 중복 id가 있습니다.')
         texts[claim['id']] = claim['claim']
     return texts
-
-
-def load_claim_ids(path, pattern=CLAIM_ID, example='C1'):
-    return list(load_claims(path, pattern, example))
 
 
 def load_claim_sources(path):
@@ -599,15 +595,13 @@ MIN_QUOTE_CHARS = 5
 
 
 def distinct_places(found):
-    """別の文字列の引用 2 つが、重ならない 2 か所に一致する組を持つか。found: [(照合キー, 一致リスト)]。"""
+    """別の文字列の引用 2 つが、重ならない 2 か所に一致する組を持つか。found: [(照合キー, 一致リスト)]。
+    b と重ならない a がある ⇔ min(a の終了) <= b の開始 または max(a の開始) >= b の終了 なので、一致数に線形で判定する。"""
     for i, (key_a, spans_a) in enumerate(found):
+        min_end, max_start = min(a[1] for a in spans_a), max(a[0] for a in spans_a)
         for key_b, spans_b in found[i + 1:]:
-            if key_a == key_b:
-                continue
-            for a in spans_a[:PAIR_SCAN_LIMIT]:
-                for b in spans_b[:PAIR_SCAN_LIMIT]:
-                    if a[1] <= b[0] or b[1] <= a[0]:
-                        return True
+            if key_a != key_b and any(min_end <= b[0] or max_start >= b[1] for b in spans_b):
+                return True
     return False
 
 
@@ -886,7 +880,11 @@ def main(argv=None):
                              f'{"(--sheet 사용 시)" if args.mode == "ja-review" else ""}.')
         if args.sheet:
             inputs = [args.file] + [getattr(args, k) for k in sorted(given)]
-            if Path(args.sheet).resolve() in {Path(p).resolve() for p in inputs}:
+            sheet = Path(args.sheet)
+            # 大文字小文字を区別しないファイルシステム・ハードリンクも同じファイルとして扱う
+            same = sheet.resolve() in {Path(p).resolve() for p in inputs} or sheet.exists() and any(
+                Path(p).exists() and os.path.samefile(sheet, p) for p in inputs)
+            if same:
                 raise UsageError('--sheet 가 입력 파일과 같습니다. 다른 경로를 지정하세요.')
         source = read_text(args.source) if args.source else None
         translation = read_text(args.translation) if args.translation else None
@@ -925,20 +923,37 @@ def main(argv=None):
         for error in errors:
             print(f'  - {error}')
         return 2
+    if args.sheet:
+        # シートを書けてから通過を表示する（書けなければ終了コード 1 で、通過の表示は出さない）
+        try:
+            write_atomic(Path(args.sheet), sheet_text(args.mode, data, source_text, translation_text, claims,
+                                                      claim_sources) + '\n')
+        except OSError as error:
+            print(f'ERROR: 검증 시트를 쓰지 못했습니다: {error}', file=sys.stderr)
+            return 1
     print(summarize(args.mode, data))
     if claim_sources is not None:
         shared = shared_sources(data, claim_sources)
         if shared:
             print('출처 중복(작성 쪽과 같은 URL): ' + ', '.join(f'{cid}({verdict})' for cid, verdict, _ in shared))
     if args.sheet:
-        try:
-            Path(args.sheet).write_text(sheet_text(args.mode, data, source_text, translation_text, claims,
-                                                   claim_sources) + '\n', encoding='utf-8')
-        except OSError as error:
-            print(f'ERROR: 검증 시트를 쓰지 못했습니다: {error}', file=sys.stderr)
-            return 1
         print(f'검증 시트: {args.sheet}')
     return 0
+
+
+def write_atomic(path, text):
+    """同じフォルダの一時ファイルに書いてから置き換える（途中で失敗しても書きかけのシートを残さない）。
+    応答に孤立サロゲートがあっても落ちないよう backslashreplace で書く。"""
+    handle = tempfile.NamedTemporaryFile('w', encoding='utf-8', errors='backslashreplace', dir=path.parent,
+                                         prefix='.' + path.name + '.', suffix='.tmp', delete=False)
+    try:
+        with handle:
+            handle.write(text)
+        os.replace(handle.name, path)
+    except BaseException:
+        # 自分が作った一時ファイルだけを片付ける
+        Path(handle.name).unlink(missing_ok=True)
+        raise
 
 
 if __name__ == '__main__':

@@ -1,6 +1,7 @@
 """peer-check validate.py のテスト（一時ディレクトリのみ使用）。"""
 import io
 import json
+import os
 import sys
 import tempfile
 import time
@@ -640,8 +641,15 @@ class PromptReviewTest(Base):
         self.assertIn('서로 다른 두 곳', out)
 
 
-class QuotePlacementTest(DocReviewTest):
-    """2 か所引用の別位置要件と段落をまたぐ引用の拒否（doc-review で確認。prompt-review も同じ検査を使う）。"""
+class QuotePlacementTest(Base):
+    """2 か所引用の別位置要件と段落をまたぐ引用の拒否（doc-review で確認。prompt-review も同じ検査を使う）。
+    補助メソッドだけ借り、DocReviewTest の test_ を二重に実行しないよう継承しない。"""
+    item = DocReviewTest.item
+    check = DocReviewTest.check
+
+    def setUp(self):
+        super().setUp()
+        self.source = self.write('doc.md', REPORT)
 
     def test_same_quote_twice_rejected(self):
         code, out, _ = self.check([self.item(quotes=['0.380%へ87.1%削減した', '0.380%へ87.1%削減した'])])
@@ -676,6 +684,28 @@ class QuotePlacementTest(DocReviewTest):
         code, out, _ = self.check([item])
         self.assertEqual(code, 0, out)
 
+    def test_repeated_quote_inside_long_quote_still_finds_outside_match(self):
+        # 短い引用の一致が 100 か所以上長い引用の中にあり、外の一致は最後の 1 か所だけでも通す
+        self.source = self.write('doc.md', 'XYZ12' * 150 + '\n\n最後に XYZ12 がある。\n')
+        item = self.item(quotes=['XYZ12' * 150, 'XYZ12'])
+        code, out, _ = self.check([item])
+        self.assertEqual(code, 0, out)
+
+    def test_short_quote_only_inside_long_quote_rejected(self):
+        self.source = self.write('doc.md', 'XYZ12' * 150 + '\n\n別の段落。\n')
+        code, out, _ = self.check([self.item(quotes=['XYZ12' * 150, 'XYZ12'])])
+        self.assertEqual(code, 2, out)
+        self.assertIn('서로 다른 두 곳', out)
+
+    def test_prompt_review_quote_spanning_paragraphs_rejected(self):
+        source = self.write('prompt.md', '- 모드가 빠지면 묻는다.\n\n- 결과는 적절히 보고한다.\n')
+        item = {'id': 1, 'kind': 'ambiguity', 'severity': 'low', 'quotes': ['묻는다. - 결과는'],
+                'problem': 'p', 'scenario': 's', 'suggestion': 'x'}
+        path = self.write('r.md', fenced({'mode': 'prompt-review', 'items': [item], 'overall': 'ok'}))
+        code, out, _ = self.run_main('response', path, '--mode', 'prompt-review', '--source', source)
+        self.assertEqual(code, 2, out)
+        self.assertIn('문단(빈 줄) 경계', out)
+
     def test_many_matches_scale(self):
         self.source = self.write('doc.md', 'abcdef' * 25000 + '\n\nxyz12345\n')
         item = self.item(quotes=['abcdefabcdef', 'xyz12345'])
@@ -685,7 +715,14 @@ class QuotePlacementTest(DocReviewTest):
         self.assertLess(time.monotonic() - started, 5)
 
 
-class TranslatePairsTest(TranslateTest):
+class TranslatePairsTest(Base):
+    item = TranslateTest.item
+
+    def setUp(self):
+        super().setUp()
+        self.source = self.write('source.md', SOURCE_DOC)
+        self.translation = self.write('translation.md', TRANSLATION_DOC)
+
     def pairs(self, *numbers):
         blocks = [f'=== P{n} ===\n--- 원문 ---\n원문\n--- 번역 ---\nsource' for n in numbers]
         return self.write('pairs.part1.md', '\n\n'.join(blocks) + '\n')
@@ -704,6 +741,12 @@ class TranslatePairsTest(TranslateTest):
         self.assertEqual(code, 2, out)
         self.assertIn('이 패킷에 없는 문단', out)
 
+    def test_crlf_pairs_file(self):
+        path = self.dir / 'pairs.crlf.md'
+        path.write_bytes(b'=== P4 ===\r\n--- \xec\x9b\x90\xeb\xac\xb8 ---\r\nx\r\n--- \xeb\xb2\x88\xec\x97\xad ---\r\ny\r\n')
+        code, out, _ = self.check_part([self.item()], str(path))
+        self.assertEqual(code, 0, out)
+
     def test_pairs_without_headers_is_input_error(self):
         code, _, err = self.check_part([self.item()], self.write('pairs.part1.md', '머리말 없음\n'))
         self.assertEqual(code, 1)
@@ -717,7 +760,15 @@ class TranslatePairsTest(TranslateTest):
         self.assertIn('--pairs', err)
 
 
-class SharedSourceTest(FactCheckTest):
+class SharedSourceTest(Base):
+    result = FactCheckTest.result
+
+    def setUp(self):
+        super().setUp()
+        claims = {'claims': [{'id': 'C1', 'claim': 'A는 1990년에 개업했다.'},
+                             {'id': 'C2', 'claim': 'B의 요금은 1만 엔이다.'}]}
+        self.claims = self.write('claims.json', json.dumps(claims, ensure_ascii=False))
+
     def run_with_sources(self, results, sources):
         path = self.write('r.md', fenced({'mode': 'fact-check', 'results': results}))
         sources_path = self.write('claim_sources.json', json.dumps(sources))
@@ -810,6 +861,60 @@ class SheetTest(Base):
         self.assertIn('--sheet', err)
         self.assertEqual(Path(source).read_text(encoding='utf-8'), REPORT)
 
+    def test_crlf_and_bom_source_keeps_line_numbers(self):
+        source = self.dir / 'doc.md'
+        source.write_bytes(b'\xef\xbb\xbf' + REPORT.replace('\n', '\r\n').encode('utf-8'))
+        path = self.write('r.md', fenced({'mode': 'doc-review', 'items': [self.doc_item()], 'overall': 'ok'}))
+        code, out, _ = self.run_main('response', path, '--mode', 'doc-review', '--source', str(source),
+                                     '--sheet', str(self.dir / 's.md'))
+        self.assertEqual(code, 0, out)
+        text = (self.dir / 's.md').read_text(encoding='utf-8')
+        self.assertIn('  - 위치: L3\n', text)
+        self.assertIn('    L3| 比較①では', text)
+        self.assertNotIn('\r', text)
+        self.assertNotIn('﻿', text)
+
+    def test_sheet_write_failure_is_input_error_without_ok(self):
+        code, out, err, sheet = self.run_doc([self.doc_item()], sheet='missing-dir/sheet.md')
+        self.assertEqual(code, 1)
+        self.assertNotIn('OK', out)
+        self.assertIn('검증 시트', err)
+        self.assertEqual(list((self.dir).glob('**/*.tmp')), [])
+
+    def test_sheet_same_as_other_inputs_or_hardlink_rejected(self):
+        source = self.write('source.md', SOURCE_DOC)
+        translation = self.write('translation.md', TRANSLATION_DOC)
+        pairs = self.write('pairs.md', '=== P4 ===\n--- 원문 ---\nx\n--- 번역 ---\ny\n')
+        path = self.write('r.md', fenced({'mode': 'translate', 'items': [], 'overall': 'ok'}))
+        base = ['response', path, '--mode', 'translate', '--source', source, '--translation', translation,
+                '--pairs', pairs]
+        for target in (pairs, translation):
+            code, _, err = self.run_main(*base, '--sheet', target)
+            self.assertEqual(code, 1)
+            self.assertIn('--sheet', err)
+        link = self.dir / 'link-to-response.md'
+        os.link(path, link)
+        code, _, err = self.run_main(*base, '--sheet', str(link))
+        self.assertEqual(code, 1)
+        self.assertIn('--sheet', err)
+        sources = self.write('claim_sources.json', '{}')
+        fact = self.write('f.md', fenced({'mode': 'fact-check', 'results': [
+            {'claim_id': 'C1', 'verdict': 'unsupported', 'evidence': '없음', 'sources': []}]}))
+        code, _, err = self.run_main('response', fact, '--mode', 'fact-check', '--claim-sources', sources,
+                                     '--sheet', sources)
+        self.assertEqual(code, 1)
+        self.assertIn('--sheet', err)
+
+    def test_lone_surrogate_in_response_does_not_crash_sheet(self):
+        path = self.write('r.md', '```json\n{"mode": "doc-review", "items": [{"id": 1, "category": "unclear", '
+                                  '"severity": "low", "quotes": ["対象は14走行である"], "problem": "x\\ud800", '
+                                  '"suggestion": "y"}], "overall": "ok"}\n```\n')
+        source = self.write('doc.md', REPORT)
+        code, out, _ = self.run_main('response', path, '--mode', 'doc-review', '--source', source,
+                                     '--sheet', str(self.dir / 's.md'))
+        self.assertEqual(code, 0, out)
+        self.assertIn('\\ud800', (self.dir / 's.md').read_text(encoding='utf-8'))
+
     def test_ja_review_sheet_requires_source(self):
         path = self.write('r.md', fenced({'mode': 'ja-review', 'items': [ja_item()], 'overall': 'ok'}))
         code, _, err = self.run_main('response', path, '--mode', 'ja-review', '--sheet', str(self.dir / 's.md'))
@@ -837,6 +942,19 @@ class SheetTest(Base):
         self.assertIn('- 원문 위치:\n  - 위치: L11\n', text)
         self.assertIn('    L11| 설정 파일은 두 개입니다.', text)
         self.assertIn('    L11| There are two configuration files.', text)
+
+    def test_translate_sheet_addition_has_only_translation_location(self):
+        source = self.write('source.md', SOURCE_DOC)
+        translation = self.write('translation.md', TRANSLATION_DOC)
+        item = {'id': 1, 'paragraph': 'P1', 'source': '', 'original': 'Installation', 'suggestion': '',
+                'issue': 'addition', 'reason': '추가', 'meaning_change': True}
+        path = self.write('r.md', fenced({'mode': 'translate', 'items': [item], 'overall': 'ok'}))
+        code, out, _ = self.run_main('response', path, '--mode', 'translate', '--source', source,
+                                     '--translation', translation, '--sheet', str(self.dir / 's.md'))
+        self.assertEqual(code, 0, out)
+        text = (self.dir / 's.md').read_text(encoding='utf-8')
+        self.assertNotIn('- 원문 위치:', text)
+        self.assertIn('- 번역 위치:\n  - 위치: L1\n', text)
 
     def test_fact_check_sheet_shows_claims_and_shared_sources(self):
         claims = self.write('claims.json', json.dumps({'claims': [{'id': 'C1', 'claim': 'A는 1990년에 개업했다.'}]},
