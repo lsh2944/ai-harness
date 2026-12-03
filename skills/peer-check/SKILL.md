@@ -63,6 +63,7 @@ Claude Code는 선택지 질문 도구(AskUserQuestion, 한 번에 최대 4문�
 | `packet.md` | 검토 엔진에 넘길 검토용 블록(자리 채운 완성본) |
 | `*.outbound.*` | 송신 전 검사에서 가림·제거를 적용했을 때의 검토 입력 사본(3절) |
 | `response.md` | 검토 엔진 응답 원문(손대지 않음) |
+| `sheet.md` | 5절 형식 검사를 통과했을 때 검사기가 쓰는 검증 시트(지적 내용·모든 일치 위치·앞뒤 1줄 문맥) |
 | `packet.part<N>.md`·`response.part<N>.md` 등 | 나눠 보낼 때의 부분 파일(3절) |
 
 ## 2. 작성·준비 단계
@@ -119,9 +120,10 @@ docx 대상은 먼저 텍스트로 뽑는다. md·txt는 그대로 복사한다.
 3. **나눠 보내기:** `web`은 패킷이 사용자가 알려 준 웹 AI 입력 한도(모르면 3만 자)를 넘으면, `codex`는 실행기 한도(15만 자)를 넘으면 나눠서 보낼지 묻는다. 나눈 패킷은 `packet.part<N>.md`, 응답은 `response.part<N>.md`(codex는 `--tag part<N>`으로 실행기가 이 이름으로 쓴다)로 저장하고 **패킷마다 송신 전 검사를 다시** 한다. 모드별 규칙:
    - ja-review·doc-review: `source.md`를 장·절 경계에서 `source.part<N>.md`로 나누고, 응답 검사는 그 부분 파일(`--source`)로 한다. doc-review는 장을 넘나드는 수치 불일치를 찾지 못하는 한계를 알린다.
    - fact-check: `claims.json`을 `claims.part<N>.json`으로 나눠 검사한다.
-   - translate: 전체 `pairs.md`를 `=== P번호 ===` 경계에서 나눈다(번호를 다시 매기지 않는다). 응답 검사는 나눈 경우에도 **항상 전체** `source.md`·`translation.md`로 한다.
+   - translate: 전체 `pairs.md`를 `=== P번호 ===` 경계에서 `pairs.part<N>.md`로 나눈다(번호를 다시 매기지 않는다). 응답 검사는 나눈 경우에도 **항상 전체** `source.md`·`translation.md`로 하고, `--pairs pairs.part<N>.md`를 더해 그 패킷에 보낸 문단만 지적하게 한다.
    - prompt-review: 파일 단위로 나누고(한 파일이 한도를 넘으면 그 파일을 장(`##`) 경계에서 나눈다), 파일·장을 넘나드는 모순·중복은 찾지 못하는 한계를 알린다. 보고에서는 지적 번호를 `패킷-번호`(예: `2-3`)로 구분한다.
    - 가림과 나누기를 함께 쓰면 부분 사본 이름은 `source.outbound.part<N>.md`처럼 `outbound`를 앞에 둔다.
+   - 패킷마다 회수·검사 상태(통과 / 재요청 후 통과 / 실패·미회수)를 기록해 7절 보고에 적는다. 일부 패킷만 통과했으면 빠진 범위를 숨기지 않는다.
 4. `web`이면 `packet.md`의 경로와 분량(문자 수)을 알리고, 사용자가 검토 AI의 **새 대화**에 전체를 붙여넣은 뒤 응답 전체를 이 대화에 붙여넣도록 안내한다.
 
 ## 4. 검토 실행
@@ -134,6 +136,7 @@ docx 대상은 먼저 텍스트로 뽑는다. md·txt는 그대로 복사한다.
   ```
 
   - Claude Code에서는 Bash 백그라운드 실행으로 돌리고 완료 알림을 기다린다(3만 자 문서 doc-review 실측 약 4분). `--timeout`은 1~3600초(기본 900).
+  - 실행이 끝날 때마다(성공·실패 모두, **형식 재요청 전에**) [task-metrics](../task-metrics/SKILL.md)로 1건 기록한다: `--provider codex --workflow peer-check --peer-check-run <작업 폴더>/run.json`(부분 패킷은 `run.part<N>.json`). 재요청은 같은 `run.json`을 덮어쓰므로 다른 run ID로 따로 기록한다. 기록 실패는 검토 결과와 구분해 보고하고 검토는 계속한다.
   - 종료 코드 0 = 응답 저장. 2 = 실행 실패: `run.json`의 `reason`을 그대로 보여 주고 재시도 / `web`·`self`로 전환 / 중단을 사용자에게 묻는다(자동으로 다른 방식으로 넘어가지 않는다). 1 = 입력·사용법 오류: 메시지가 Codex CLI를 찾지 못했다는 것이면 `web`·`self` 중 하나를 묻고, 패킷·폴더·옵션 오류면 실행 엔진이 명령을 고쳐 다시 실행한다.
 - **web**: 사용자가 붙여넣은 응답을 손대지 않고 `response.md`에 저장한다(요약·발췌하지 않는다).
 - **self**: `packet.md` 앞에 아래 고정 문장을 붙여 새 에이전트에 넘긴다. 작성 과정·대화 맥락·실행 엔진의 의견은 넘기지 않는다. 패킷이 길면 파일 경로를 주고 그 파일만 읽게 한다. 응답 원문을 `response.md`에 저장한다.
@@ -147,14 +150,18 @@ docx 대상은 먼저 텍스트로 뽑는다. md·txt는 그대로 복사한다.
 ## 5. 응답 형식 검사
 
 ```bash
-{{PY}} "{{SKILL_DIR}}/scripts/validate.py" response <작업 폴더>/response.md --mode ja-review --source <작업 폴더>/source.md
-{{PY}} "{{SKILL_DIR}}/scripts/validate.py" response <작업 폴더>/response.md --mode fact-check --claims <작업 폴더>/claims.json
-{{PY}} "{{SKILL_DIR}}/scripts/validate.py" response <작업 폴더>/response.md --mode translate --source <작업 폴더>/source.md --translation <작업 폴더>/translation.md
-{{PY}} "{{SKILL_DIR}}/scripts/validate.py" response <작업 폴더>/response.md --mode doc-review --source <작업 폴더>/source.md
-{{PY}} "{{SKILL_DIR}}/scripts/validate.py" response <작업 폴더>/response.md --mode prompt-review --source <작업 폴더>/source.md
+{{PY}} "{{SKILL_DIR}}/scripts/validate.py" response <작업 폴더>/response.md --mode ja-review --source <작업 폴더>/source.md --sheet <작업 폴더>/sheet.md
+{{PY}} "{{SKILL_DIR}}/scripts/validate.py" response <작업 폴더>/response.md --mode fact-check --claims <작업 폴더>/claims.json --claim-sources <작업 폴더>/claim_sources.json --sheet <작업 폴더>/sheet.md
+{{PY}} "{{SKILL_DIR}}/scripts/validate.py" response <작업 폴더>/response.md --mode translate --source <작업 폴더>/source.md --translation <작업 폴더>/translation.md --sheet <작업 폴더>/sheet.md
+{{PY}} "{{SKILL_DIR}}/scripts/validate.py" response <작업 폴더>/response.md --mode doc-review --source <작업 폴더>/source.md --sheet <작업 폴더>/sheet.md
+{{PY}} "{{SKILL_DIR}}/scripts/validate.py" response <작업 폴더>/response.md --mode prompt-review --source <작업 폴더>/source.md --sheet <작업 폴더>/sheet.md
 ```
 
-가림·제거를 적용했으면 `--source` 등에 `*.outbound.*` 사본을, 나눠 보냈으면 그 패킷의 부분 파일을 준다(translate는 나눠도 전체 파일).
+가림·제거를 적용했으면 `--source` 등에 `*.outbound.*` 사본을, 나눠 보냈으면 그 패킷의 부분 파일을 준다(translate는 나눠도 전체 파일에 `--pairs pairs.part<N>.md`). 나눠 보냈으면 시트도 `sheet.part<N>.md`로 패킷마다 쓴다.
+
+- 통과(종료 코드 0)하면 `--sheet` 파일에 지적별 내용·**모든 일치 위치**(줄 번호, 최대 10곳 나열 후 "외 n곳")·앞뒤 1줄 문맥(줄당 300자)을 쓴다. 줄 번호는 검사에 준 파일 기준이다(가림 사본을 줬으면 사본 기준). 형식 오류면 시트를 쓰지 않는다.
+- doc-review·prompt-review 인용은 한 문단(빈 줄로 구분, 코드 블록 안의 빈 줄은 제외) 안에서만 일치로 인정하고, 두 곳 인용(`data_mismatch`·`contradiction`)은 서로 다른 문자열이 겹치지 않는 두 위치에 맞아야 통과한다.
+- fact-check는 `--claim-sources`를 주면 작성 쪽과 같은 URL(스킴·호스트 대소문자, `#` 이후, 끝 `/` 무시)을 낸 판정을 `출처 중복`으로 출력한다. 형식 오류가 아니므로 재요청하지 않는다.
 
 - 종료 코드: 0 = 통과, 2 = 형식 불일치, 1 = 입력·사용법 오류(파일 없음·옵션 오류, translate의 원문·번역 문단 수 불일치). 1은 검토 AI에 재요청하지 않는다. 실행 엔진이 만든 입력이면 실행 엔진이 고치고, 사용자가 준 파일(`--translation` 번역본 등)이면 고치지 말고 사용자에게 고르게 한다.
 - 종료 코드 2면 응답을 짐작으로 해석·보정하지 않는다. 오류 목록으로 형식 재요청을 한다.
@@ -165,6 +172,7 @@ docx 대상은 먼저 텍스트로 뽑는다. md·txt는 그대로 복사한다.
 
 ## 6. 판정·반영
 
+- **공통:** 지적 확인은 `sheet.md`로 먼저 한다. 시트에 지적 내용·모든 일치 위치·앞뒤 문맥이 있으므로 응답과 원문 전체를 다시 읽지 않는다. 누락(`missing`·`gap`·omission) 여부, 다른 장·파일과의 충돌, 수치 재계산, 앞뒤 1줄보다 넓은 문맥이 필요한 판단에서만 원문의 필요한 부분을 더 읽는다. 다중 일치는 위치를 확정한 뒤 반영한다.
 - **ja-review**
   - `meaning_change: false` 항목: 실행 엔진이 원문과 대조해 실제로 의미가 같은지 다시 본다. 같으면 "표현 반영안"(typo·style 등), 의미가 바뀐다고 판단하면 "의미 변경"으로 옮긴다.
   - `meaning_change: true` 항목: 항목별로 사용자에게 반영 여부를 묻는다.
@@ -172,7 +180,8 @@ docx 대상은 먼저 텍스트로 뽑는다. md·txt는 그대로 복사한다.
   - 반영 위치: `original`은 공백을 무시하고 대조되므로 원문에서 해당 위치를 다시 찾는다. 0곳이거나 여러 곳에 맞으면 후보 위치를 보여 주고 사용자가 고르게 한다.
   - 반영안 목록을 보여 주고 사용자가 확인한 뒤 한 번에 반영한다. md·txt는 파일에 반영하고, docx는 원본을 고치지 않고 수정 목록(원문 → 수정)을 보고로 낸다. 작성 요청으로 시작했으면 완성본을 사용자가 지정한 경로(없으면 묻는다)에 쓴다.
 - **fact-check**
-  - 작성 쪽 출처는 `claim_sources.json`에서 가져온다. 작성 쪽 출처가 있고 검토 쪽이 confirmed면 "일치".
+  - 작성 쪽 출처는 `claim_sources.json`에서 가져온다. 작성 쪽 출처가 있고 검토 쪽이 confirmed이며 출처 중복이 아니면 "일치".
+  - confirmed인데 `출처 중복`(같은 URL)이면 독립 확인이 아니므로 "출처 중복"으로 두고, 실행 엔진이 그 페이지를 열어 주장의 대상·범위·시점이 맞는지 확인한 뒤 최종 판정한다. 검토 엔진에 작성 쪽 출처를 보내 다시 묻지 않는다.
   - 작성 쪽 출처가 빈 배열이고 검토 쪽이 confirmed면 "검토 쪽만 확인"으로 두고, 실행 엔진이 검토 쪽 출처를 열어 확인한 뒤 최종 판정한다.
   - `contradicted`·`unsupported`는 실행 엔진이 양쪽 출처 페이지(작성 쪽 출처가 없으면 검토 쪽만)를 직접 열어 확인하고 최종 판정(정정·유지·확인 불가)과 근거를 적는다. 페이지를 열 수 없으면 "확인 불가"로 남기고 추측으로 메우지 않는다.
   - 보고서 수정이 필요하면 정정안을 보여 주고 사용자 확인 뒤 반영한다. 작성 요청으로 만든 보고서는 사용자가 지정한 경로(없으면 묻는다)에 쓴다.
@@ -202,9 +211,10 @@ docx 대상은 먼저 텍스트로 뽑는다. md·txt는 그대로 복사한다.
 
 - 구분은 "실행 엔진 대 검토 엔진" 기준이다. 기존 파일을 검토할 때 원래 작성자를 알면 `(작성=…)`을 덧붙인다.
 - 구분 기준: 실행과 검토가 다른 회사 모델이면 `교차`(Claude↔Codex·ChatGPT), 같은 회사의 다른 제품이면 `같은 계열`(Codex↔ChatGPT 웹, Claude Code↔Claude 웹), 같은 모델의 새 에이전트·별도 실행이면 `단일(서브에이전트)`·`단일(별도 실행)`(Codex 실행에서 codex 검토 포함), 같은 세션이면 `단일(같은 세션)`. 기타 웹 AI는 사용자가 알려 준 회사로 판단하고, 모르면 `미확인`.
-- codex 검토는 `run.json`의 소요 시간·토큰 사용량과 형식 재요청 여부를 함께 적는다.
+- codex 검토는 `run.json`의 소요 시간·토큰 사용량과 형식 재요청 여부, task-metrics 기록 결과를 함께 적는다.
+- 나눠 보냈으면 패킷별 회수·검사 상태(3절)를 적는다.
 - ja-review: 종류별 지적 수(typo·style 등), 표현 반영 n건 / 의미 변경(사용자 판단) n건 / 반려 n건, 코드 대조 결과, `overall` 총평.
-- fact-check: 주장별 표(id · 주장 · 작성 쪽 · 검토 쪽 · 최종 판정 · 근거 URL), 확인 불가 목록.
+- fact-check: 주장별 표(id · 주장 · 작성 쪽 · 검토 쪽 · 출처 중복 여부 · 최종 판정 · 근거 URL), 확인 불가 목록.
 - translate: 언어 방향, 번역 주체(실행 엔진/`--translation` 제공), 종류별 지적 수와 반영·반려·되돌림 수, 반영 후 `align` 결과, 남은 확인 표시 수, `overall` 총평, 최종 번역본 경로.
 - doc-review: 종류·심각도별 지적 수, 지적별 표(id · 종류 · 심각도 · 위치(인용 일부) · 문제 · 수정 제안 · 실행 엔진 판정(수용/반려/확인 필요)과 근거·재계산 결과), `overall` 총평.
 - prompt-review: 대상 파일, 종류·심각도별 지적 수, 지적별 표(id · 종류 · 심각도 · 인용 위치 · 수용/반려와 근거), 반영한 파일과 변경 요지, `overall` 총평.
