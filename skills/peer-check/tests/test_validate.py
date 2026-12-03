@@ -671,7 +671,7 @@ class QuotePlacementTest(Base):
         item = self.item(category='unclear', severity='low', quotes=['終わりです。第二段落'])
         code, out, _ = self.check([item])
         self.assertEqual(code, 2, out)
-        self.assertIn('문단(빈 줄) 경계', out)
+        self.assertIn('문단(빈 줄)·파일 경계', out)
 
     def test_quote_across_line_break_in_same_paragraph_passes(self):
         item = self.item(category='unclear', severity='low', quotes=['85.0%削減 |\n対象は14走行'])
@@ -704,13 +704,88 @@ class QuotePlacementTest(Base):
         path = self.write('r.md', fenced({'mode': 'prompt-review', 'items': [item], 'overall': 'ok'}))
         code, out, _ = self.run_main('response', path, '--mode', 'prompt-review', '--source', source)
         self.assertEqual(code, 2, out)
-        self.assertIn('문단(빈 줄) 경계', out)
+        self.assertIn('문단(빈 줄)·파일 경계', out)
 
     def test_many_matches_scale(self):
         self.source = self.write('doc.md', 'abcdef' * 25000 + '\n\nxyz12345\n')
         item = self.item(quotes=['abcdefabcdef', 'xyz12345'])
         started = time.monotonic()
         code, out, _ = self.check([item])
+        self.assertEqual(code, 0, out)
+        self.assertLess(time.monotonic() - started, 5)
+
+
+MULTI_FILE_PROMPT = '''=== FILE: agents/a.md ===
+# A
+- 모드가 빠지면 묻는다.
+- 결과는 표로 보고한다.
+=== FILE: agents/b.md ===
+- 모드가 빠지면 translate로 진행한다.
+- 결과는 적절히 보고한다.
+'''
+
+
+class PromptReviewFilesTest(Base):
+    """prompt-review の複数ファイル連結: ファイルをまたぐ引用の拒否、ファイル間の矛盾は許可、シートはファイル基準の行番号。"""
+
+    def item(self, **override):
+        item = {'id': 1, 'kind': 'contradiction', 'severity': 'high',
+                'quotes': ['모드가 빠지면 묻는다.', '모드가 빠지면 translate로 진행한다.'],
+                'problem': '충돌', 'scenario': '모드 없이 호출', 'suggestion': 'b.md 줄 삭제'}
+        item.update(override)
+        return item
+
+    def check(self, items, source_text=MULTI_FILE_PROMPT, mode='prompt-review', sheet=None):
+        source = self.write('doc.md', source_text)
+        path = self.write('r.md', fenced({'mode': mode, 'items': items, 'overall': 'ok'}))
+        args = ['response', path, '--mode', mode, '--source', source]
+        if sheet:
+            args += ['--sheet', str(self.dir / sheet)]
+        return self.run_main(*args)
+
+    def test_contradiction_across_files_passes(self):
+        code, out, _ = self.check([self.item()])
+        self.assertEqual(code, 0, out)
+
+    def test_quote_spanning_files_rejected(self):
+        # ファイル間には見出し行があるので、またぐ引用は見出しを含む
+        item = self.item(kind='ambiguity', severity='low',
+                         quotes=['표로 보고한다.\n=== FILE: agents/b.md ===\n- 모드가 빠지면'])
+        code, out, _ = self.check([item])
+        self.assertEqual(code, 2, out)
+        self.assertIn('파일 경계', out)
+
+    def test_quote_including_header_rejected(self):
+        item = self.item(kind='ambiguity', severity='low', quotes=['=== FILE: agents/b.md === - 모드가 빠지면'])
+        code, out, _ = self.check([item])
+        self.assertEqual(code, 2, out)
+        self.assertIn('파일 경계', out)
+
+    def test_doc_review_does_not_split_files(self):
+        item = {'id': 1, 'category': 'unclear', 'severity': 'low',
+                'quotes': ['표로 보고한다.\n=== FILE: agents/b.md ===\n- 모드가 빠지면'], 'problem': 'p', 'suggestion': 's'}
+        code, out, _ = self.check([item], mode='doc-review')
+        self.assertEqual(code, 0, out)
+
+    def test_sheet_uses_file_relative_lines(self):
+        code, out, _ = self.check([self.item()], sheet='s.md')
+        self.assertEqual(code, 0, out)
+        text = (self.dir / 's.md').read_text(encoding='utf-8')
+        self.assertIn('  - 위치: agents/a.md:L2\n', text)
+        self.assertIn('  - 위치: agents/b.md:L1\n', text)
+        self.assertIn('    FILE| === FILE: agents/b.md ===', text)
+        self.assertIn('    agents/b.md:L2| - 결과는 적절히 보고한다.', text)
+
+    def test_multi_line_span_label(self):
+        item = self.item(kind='ambiguity', severity='low', quotes=['묻는다.\n- 결과는 표로'])
+        code, out, _ = self.check([item], sheet='s.md')
+        self.assertEqual(code, 0, out)
+        self.assertIn('  - 위치: agents/a.md:L2-L3\n', (self.dir / 's.md').read_text(encoding='utf-8'))
+
+    def test_long_header_like_line_is_fast(self):
+        source = '=== FILE: ' + 'x ' * 20000 + '\n- 모드가 빠지면 묻는다.\n- 모드가 빠지면 translate로 진행한다.\n'
+        started = time.monotonic()
+        code, out, _ = self.check([self.item()], source_text=source)
         self.assertEqual(code, 0, out)
         self.assertLess(time.monotonic() - started, 5)
 

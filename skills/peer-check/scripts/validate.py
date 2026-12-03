@@ -52,6 +52,8 @@ QUOTE_KEEP = re.compile(r'[^\s*`]')
 SPACE_KEEP = re.compile(r'\S')
 # pairs.md の段落見出し（aligned_text の出力形式）
 PAIR_HEADER = re.compile(r'^=== (P[1-9][0-9]{0,8}) ===\n--- 원문 ---$', re.M)
+# prompt-review の複数ファイル見出し（SKILL.md 2 節の連結形式。見出しの次の行からファイル内容）
+FILE_HEADER = re.compile(r'=== FILE: (\S(?:[^\n]{0,1022}\S)?) ===')
 # 検証シートの上限（計画で承認済み）: 文脈 1 行の文字数、1 引用あたり列挙する一致位置
 SHEET_LINE_CHARS = 300
 SHEET_MAX_LOCATIONS = 10
@@ -561,17 +563,37 @@ class Locator:
     """原文の中で引用の一致位置を探す。keep に合う文字だけで照合し（空白などを無視）、一致を元の行番号に戻す。
     within_paragraph が真なら段落（空行）をまたぐ一致は数えない（離れた 2 段落をつないだ引用を通さない）。"""
 
-    def __init__(self, text, keep, within_paragraph=True):
+    def __init__(self, text, keep, within_paragraph=True, files=False):
+        """files が真なら `=== FILE: 経路 ===` 行で原文を複数ファイルに分け（prompt-review の複数ファイル）、
+        ファイルをまたぐ一致も数えず、行番号を「経路:L行（そのファイル内）」で示す。見出し行は単独の区切りとして扱う。"""
         self.lines = text.splitlines()
         self.keep = keep
         self.within = within_paragraph
         paragraphs = paragraph_ids(self.lines)
-        chars, self.where = [], []  # where[i]: 照合用文字 i の (行番号 0 始まり, 段落番号)
+        self.labels = [f'L{n + 1}' for n in range(len(self.lines))]
+        groups = list(paragraphs)  # 一致が同じ区画に収まるかを見るための区画番号
+        if files:
+            current, start = None, 0
+            for number, line in enumerate(self.lines):
+                header = FILE_HEADER.fullmatch(line.strip())
+                if header:
+                    current, start = header.group(1), number + 1
+                    groups[number] = ('header', number)
+                    self.labels[number] = 'FILE'
+                    continue
+                if current is not None:
+                    groups[number] = (current, start, paragraphs[number])
+                    self.labels[number] = f'{current}:L{number - start + 1}'
+        chars, self.where = [], []  # where[i]: 照合用文字 i の (行番号 0 始まり, 区画番号)
         for number, line in enumerate(self.lines):
             for char in keep.findall(line):
                 chars.append(char)
-                self.where.append((number, paragraphs[number]))
+                self.where.append((number, groups[number]))
         self.text = ''.join(chars)
+
+    def label(self, number, offset=0):
+        """行（0 始まり）の表示名。offset は translate の段落開始行（ファイル分割なしのときだけ使う）。"""
+        return f'L{number + 1 + offset}' if offset else self.labels[number]
 
     def key(self, quote):
         return ''.join(self.keep.findall(quote))
@@ -623,7 +645,8 @@ def quotes_errors(where, quotes, locator, minimum):
         if spans:
             found.append((key, spans))
         elif crossed:
-            errors.append(f'{where}: 인용이 문단(빈 줄) 경계를 넘습니다. 한 문단 안의 글만 그대로 복사하세요: "{quote[:40]}"')
+            errors.append(f'{where}: 인용이 문단(빈 줄)·파일 경계를 넘습니다. 한 파일의 한 문단 안의 글만 그대로 복사하세요: '
+                          f'"{quote[:40]}"')
         else:
             errors.append(f'{where}: 인용이 원문에 없습니다: "{quote[:40]}"')
     if minimum >= 2 and not errors and not distinct_places(found):
@@ -652,7 +675,7 @@ def check_quoted_items(data, source_text, mode, kind_key, kinds, two_quote_kind,
     errors = []
     if not isinstance(data.get('overall'), str):
         errors.append('"overall" 은 문자열이어야 합니다.')
-    locator = Locator(source_text, QUOTE_KEEP)
+    locator = Locator(source_text, QUOTE_KEEP, files=mode == 'prompt-review')
     seen = set()
     for index, item in enumerate(items, 1):
         where = f'items[{index}]'
@@ -700,8 +723,9 @@ def location_block(locator, quote, offset=0):
         return ['  - 위치: 찾지 못함']
 
     def label(span):
-        first, last = span[2] + 1 + offset, span[3] + 1 + offset
-        return f'L{first}' if first == last else f'L{first}-L{last}'
+        # 一致はファイルをまたがないので、終了行は「L行」部分だけを付ける（例: agents/x.md:L5-L7）
+        first, last = locator.label(span[2], offset), locator.label(span[3], offset)
+        return first if first == last else f'{first}-{last.rsplit(":", 1)[-1]}'
 
     shown = spans[:SHEET_MAX_LOCATIONS]
     head = ', '.join(label(s) for s in shown)
@@ -711,7 +735,7 @@ def location_block(locator, quote, offset=0):
     for span in shown:
         low, high = max(0, span[2] - 1), min(len(locator.lines) - 1, span[3] + 1)
         lines.append(f'  - {label(span)} 문맥:')
-        lines += [f'    L{n + 1 + offset}| {clip(locator.lines[n])}' for n in range(low, high + 1)]
+        lines += [f'    {locator.label(n, offset)}| {clip(locator.lines[n])}' for n in range(low, high + 1)]
     return lines
 
 
@@ -741,7 +765,7 @@ def sheet_text(mode, data, source_text=None, translation_text=None, claims=None,
     else:
         # ja-review は検査と同じく段落をまたぐ一致も数える
         locator = Locator(source_text, SPACE_KEEP, within_paragraph=False) if mode == 'ja-review' \
-            else Locator(source_text, QUOTE_KEEP)
+            else Locator(source_text, QUOTE_KEEP, files=mode == 'prompt-review')
     for item in data['items']:
         if mode in ('doc-review', 'prompt-review'):
             kind = item['category'] if mode == 'doc-review' else item['kind']
