@@ -27,7 +27,7 @@ NUMBERS = ('input_tokens', 'output_tokens', 'cached_input_tokens', 'elapsed_seco
 CHOICES = {
     'provider': ('claude', 'codex'),
     # independent は廃止済みだが既存記録の読み込みのため検証用 CHOICES に残す。
-    'workflow': ('single', 'review', 'independent', 'test-plan', 'code-review', 'debate'),
+    'workflow': ('single', 'review', 'independent', 'test-plan', 'code-review', 'debate', 'peer-check'),
     'kind': ('feature', 'bugfix', 'refactor', 'config'),
     'verification': ('passed', 'failed', 'not-run', 'unknown'),
     'source': ('provider-report', 'user-report', 'unknown'),
@@ -37,6 +37,9 @@ CHOICES = {
 RECORD_WORKFLOWS = tuple(w for w in CHOICES['workflow'] if w != 'independent')
 # debate の呼び出し別 summary の mode（debate-<phase>）。セッション集計は取り込まない。
 DEBATE_PHASES = ('proposal', 'debate', 'critique', 'rebuttal', 'round2', 'fidelity')
+# peer-check の codex_review.py が書く run.json の mode と状態（ok/failed を cross-check と同じ実行状態へ写す）。
+PEER_CHECK_MODES = ('ja-review', 'fact-check', 'translate', 'doc-review', 'prompt-review')
+PEER_CHECK_STATUS = {'ok': 'COMPLETE', 'failed': 'INCOMPLETE'}
 FIELDS = {'version', 'recorded_at', 'task', 'run', 'execution_status', *CHOICES, *NUMBERS}
 SEMANTICS = 'input_tokens includes cached_input_tokens; never add cached tokens again. Null means unknown. Scopes are aggregated separately; overlapping runs still double-count. No account quota or savings estimate.'
 
@@ -301,6 +304,31 @@ def import_summary(path, record):
     # COMPLETE はテスト成功を意味しないため verification は入力値を保持する。
 
 
+def import_peer_check_run(path, record):
+    """peer-check の Codex 検討 1 回分の run.json を取り込む（Codex 単一呼び出しなので scope は cross-check-call）。"""
+    if record['provider'] != 'codex' or record['workflow'] != 'peer-check':
+        raise ValueError('peer-check run import requires --provider codex --workflow peer-check')
+    if any(record[field] is not None for field in NUMBERS if field != 'rework_count'):
+        raise ValueError('peer-check import cannot override explicit token/elapsed values')
+    if record['source'] not in ('unknown', 'provider-report'):
+        raise ValueError('peer-check import requires provider-report source')
+    with safe_file(path) as fd:
+        run = decode_json(read_bytes(fd, MAX_SUMMARY))
+    if not isinstance(run, dict) or run.get('mode') not in PEER_CHECK_MODES:
+        raise ValueError('not a peer-check run.json')
+    if not isinstance(run.get('status'), str) or run['status'] not in PEER_CHECK_STATUS:
+        raise ValueError('invalid peer-check run status')
+    usage = run.get('usage')
+    if usage is not None and not isinstance(usage, dict):
+        raise ValueError('invalid peer-check usage')
+    for field in ('input_tokens', 'output_tokens', 'cached_input_tokens'):
+        record[field] = usage.get(field) if usage is not None else None
+    record['elapsed_seconds'] = run.get('elapsed_seconds')
+    record['source'] = 'provider-report'
+    record['scope'] = 'cross-check-call'
+    record['execution_status'] = PEER_CHECK_STATUS[run['status']]
+
+
 def append_record(store, record):
     validate(record)
     encoded = (json.dumps(record, separators=(',', ':'), allow_nan=False) + '\n').encode('utf-8')
@@ -369,7 +397,9 @@ def main(argv=None):
     for field in NUMBERS:
         record_parser.add_argument('--' + field.replace('_', '-'), type=float if field == 'elapsed_seconds' else int,
                                    help='Explicit observed value; omitted means unknown')
-    record_parser.add_argument('--cross-check-summary', help='Import usage/elapsed/execution status from a single Codex cross-check summary.json')
+    imports = record_parser.add_mutually_exclusive_group()
+    imports.add_argument('--cross-check-summary', help='Import usage/elapsed/execution status from a single Codex cross-check summary.json')
+    imports.add_argument('--peer-check-run', help='Import usage/elapsed/execution status from one peer-check codex_review.py run.json')
     summary_parser.add_argument('--task', help='Filter by exact task ID')
     args = parser.parse_args(argv)
     try:
@@ -378,6 +408,8 @@ def main(argv=None):
             record.update(version=1, recorded_at=datetime.now(timezone.utc).isoformat(timespec='seconds'), scope='declared-run', execution_status=None)
             if args.cross_check_summary:
                 import_summary(args.cross_check_summary, record)
+            elif args.peer_check_run:
+                import_peer_check_run(args.peer_check_run, record)
             append_record(args.store, record)
             output = {'status': 'recorded', 'scope': record['scope'], 'semantics': SEMANTICS}
         else:

@@ -154,6 +154,55 @@ class TaskMetricsTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             metrics.import_summary(self.summary_fixture(mode='design'), self.record(workflow='independent'))
 
+    def peer_run_fixture(self, **values):
+        # peer-check codex_review.py の run.json と同じ形
+        run = dict(status='ok', reason=None, mode='doc-review', tag=None, elapsed_seconds=240.5,
+                   usage={'input_tokens': 42000, 'cached_input_tokens': 0, 'output_tokens': 3000},
+                   retry=False, response='response.md')
+        run.update(values)
+        path = self.root / 'run.json'
+        path.write_text(json.dumps(run))
+        return path
+
+    def test_peer_check_run_import(self):
+        cases = [('ok', 'COMPLETE', {'input_tokens': 42000}), ('failed', 'INCOMPLETE', None)]
+        for i, (status, expected, usage) in enumerate(cases):
+            record = self.record(run='peer-' + str(i), workflow='peer-check')
+            metrics.import_peer_check_run(self.peer_run_fixture(status=status, usage=usage), record)
+            metrics.append_record(self.store, record)
+            self.assertEqual(record['execution_status'], expected)
+        saved = self.load()
+        self.assertEqual(saved[0]['input_tokens'], 42000)
+        self.assertEqual(saved[0]['elapsed_seconds'], 240.5)
+        self.assertEqual(saved[0]['scope'], 'cross-check-call')
+        self.assertEqual(saved[0]['source'], 'provider-report')
+        self.assertEqual(saved[0]['verification'], 'unknown')
+        self.assertIsNone(saved[1]['input_tokens'])
+
+    def test_peer_check_run_mismatch_and_malformed_rejected(self):
+        path = self.peer_run_fixture()
+        for changes in (dict(), dict(provider='claude', workflow='peer-check'), dict(workflow='peer-check', input_tokens=1),
+                        dict(workflow='peer-check', source='user-report')):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                metrics.import_peer_check_run(path, self.record(**changes))
+        for changes in (dict(mode='review'), dict(mode=[]), dict(status='COMPLETE'), dict(status=[]), dict(usage=[])):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                metrics.import_peer_check_run(self.peer_run_fixture(**changes), self.record(workflow='peer-check'))
+        with self.assertRaises(ValueError):
+            metrics.import_summary(self.summary_fixture(), self.record(workflow='peer-check'))
+
+    def test_peer_check_run_cli(self):
+        command = self.command()
+        command[command.index('code-review')] = 'peer-check'
+        result = subprocess.run(command + ['--peer-check-run', str(self.peer_run_fixture())],
+                                capture_output=True, text=True, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.load()[0]['workflow'], 'peer-check')
+        both = subprocess.run(command + ['--peer-check-run', str(self.peer_run_fixture()),
+                                         '--cross-check-summary', str(self.summary_fixture())],
+                              capture_output=True, text=True, check=False)
+        self.assertNotEqual(both.returncode, 0)
+
     def test_legacy_independent_readable_but_not_recordable_by_cli(self):
         legacy = self.record(run='legacy', scope='cross-check-call', source='provider-report',
                              execution_status='COMPLETE', workflow='independent')
