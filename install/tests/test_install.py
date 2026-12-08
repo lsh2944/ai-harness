@@ -331,7 +331,7 @@ class InstallTests(unittest.TestCase):
         status = dict((path, state) for state, path in entries)
         created = ['.claude/hooks/harness_config.json', '.claude/hooks/guard.py',
                    '.claude/skills/cross-check/scripts/co_design.py', '.agents/skills/assume-dev/SKILL.md',
-                   '.claude/agents/architect.md']
+                   '.claude/agents/architect.md', '.claude/agents/data-analyst.md']
         if not WINDOWS:  # Windows は sh ラッパーを生成しない
             created.append('.codex/hooks/guard_hook.sh')
         for rel in created:
@@ -407,9 +407,10 @@ class InstallTests(unittest.TestCase):
         result = run_install(self.home, '--config', str(config), '--apply', tty_answer='apply')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse((self.home / '.claude/skills/assume-dev').exists())
-        agent = (self.home / '.claude/agents/code-reviewer.md').read_text(encoding='utf-8')
-        self.assertNotIn('aws-api', agent)
-        self.assertNotIn('<!--', agent)
+        for name in ('code-reviewer', 'data-analyst'):
+            agent = (self.home / f'.claude/agents/{name}.md').read_text(encoding='utf-8')
+            self.assertNotIn('aws-api', agent, name)
+            self.assertNotIn('<!--', agent, name)
         runtime = json.loads((self.home / '.claude/hooks/harness_config.json').read_text(encoding='utf-8'))
         self.assertEqual(runtime['aws'], {'enabled': False})
         self.assertNotIn('AWS_PROFILE', json.loads((self.home / '.claude/settings.json').read_text(encoding='utf-8'))['env'])

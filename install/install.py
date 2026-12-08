@@ -41,7 +41,7 @@ SKILLS = ('handoff', 'cross-check', 'efficient-investigation', 'task-metrics', '
 AWS_SKILLS = ('assume-dev',)
 # 設定 sidecar を必要とする（Python からプロジェクトルート等を読む）スキル
 SKILLS_WITH_RUNTIME = ('cross-check', 'prune-memory')
-AGENTS = ('code-reviewer', 'architect', 'troubleshooter', 'script-feature')
+AGENTS = ('code-reviewer', 'architect', 'troubleshooter', 'script-feature', 'data-analyst')
 INSTRUCTIONS = ('language.md', 'core.md', 'conduct.md')
 SKIP_NAMES = {'tests', '__pycache__', '.DS_Store'}
 RENDER_SUFFIXES = {'.md', '.yaml', '.yml'}
