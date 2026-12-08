@@ -11,7 +11,7 @@ Shared working instructions, guard hooks, settings fragments, skills and agents 
 | `hooks/` | `guard.py` (PreToolUse guard), `usage_alert.py` (usage warning), `tests/` |
 | `install/install.py` | Deployment tool. Dry-run by default |
 | `settings/` | Merge fragments. `claude.settings*.json` (permissions, auto-mode rules, output limits, etc.), `codex.config*.toml` (Codex defaults, override values, environment-variable exclusion list), `mcp*.json` (MCP version pins, aws-api env) |
-| `agents/` | Shared subagents `code-reviewer`, `architect`, `troubleshooter`, `script-feature`, and the per-area implementation agent template `feature-template.md` |
+| `agents/` | Shared subagents `code-reviewer`, `architect`, `troubleshooter`, `script-feature`, `data-analyst` (answers questions from data; writes only to a designated output folder), and the per-area implementation agent template `feature-template.md` |
 | `skills/` | `handoff`, `cross-check`, `efficient-investigation`, `task-metrics`, `prune-memory`, `peer-check`, `assume-dev` (AWS module) |
 | `tools/` | `repo_context.py`, `investigation/`, `task_metrics/`, `aws/` (MFA credential refresh scripts, AWS module), `privacy_check.py` (pre-commit privacy check), `harness_setup.py` (helper for setup.sh) |
 | `setup.sh` / `setup.cmd` | Initial setup of a new computer (macOS/Linux / Windows). See "New computer setup" below |
