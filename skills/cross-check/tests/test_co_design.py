@@ -2697,5 +2697,139 @@ class SupplyAndResilienceTests(Base):
         self.assertNotIn('--search', co.build_command('codex', Path('s.json'), Path('r.json')))
 
 
+class DataRefTests(Base):
+    """2026-12-08: 添付データの行参照 data:<名前>:Lx-Ly（Codex がファイル名だけで引き INCOMPLETE になった形の補強）。"""
+
+    def frozen_with_data(self, name='doc1.md', text='l1\nl2\nl3\nl4\nl5'):
+        # 末尾に改行のない 5 行（最終行も sed/rg の行番号どおり数える）
+        sid = self.env.init()
+        brief, scope, index = self.env.inputs()
+        data = self.env.root / 'claude' / name
+        data.write_text(text)
+        self.env.ok('freeze-inputs', '--session', sid, '--brief', brief, '--scope', scope, '--index', index, '--data', data)
+        return sid
+
+    def codex_proposal_with_ref(self, ref):
+        sid = self.frozen_with_data()
+        # 偽 Codex 提案の kind=brief 根拠 X3 の ref を差し替える
+        self.env.behaviors({'proposal': 'result["evidence"][2]["ref"] = ' + repr(ref)})
+        self.env.run('call', '--session', sid, '--phase', 'proposal')
+        call = self.env.session(sid)['calls'][0]
+        return sid, call, json.loads(Path(call['summary']).read_text())
+
+    def test_line_counts_include_attached_data_last_line_without_newline(self):
+        sid = self.frozen_with_data()
+        counts = co.input_line_counts(self.env.session(sid))
+        self.assertEqual(counts['data:doc1.md'], 5)
+        self.assertEqual(co.link_ref('data:doc1.md:L5', [], counts)[0], 'input')
+        for ref in ('data:doc1.md:L6', 'data:doc1.md:L0', 'data:doc1.md:L3-L2', 'data:other.md:L1'):
+            with self.subTest(ref=ref):
+                self.assertEqual(co.link_ref(ref, [], counts)[0], 'unbacked')
+
+    def test_line_counts_do_not_add_a_line_after_trailing_newline(self):
+        sid = self.frozen_with_data(text='l1\nl2\nl3\n')
+        counts = co.input_line_counts(self.env.session(sid))
+        self.assertEqual(counts['data:doc1.md'], 3)
+        self.assertEqual(co.link_ref('data:doc1.md:L4', [], counts)[0], 'unbacked')
+
+    def test_unreadable_attached_data_has_no_count_and_refs_are_rejected(self):
+        sid = self.frozen_with_data()
+        original = co.read_artifact
+
+        def deny_data(sid_, name, *args, **kwargs):
+            if name.startswith('inputs/data/'):
+                raise OSError('unreadable')
+            return original(sid_, name, *args, **kwargs)
+        with patch.object(co, 'read_artifact', side_effect=deny_data):
+            counts = co.input_line_counts(self.env.session(sid))
+        self.assertNotIn('data:doc1.md', counts)
+        self.assertEqual(co.link_ref('data:doc1.md:L1', [], counts)[0], 'unbacked')
+
+    def test_id_and_data_ref_normalization_together_keep_one_raw_original(self):
+        sid = self.frozen_with_data()
+        self.env.behaviors({'proposal': 'result["evidence"][1]["id"] = "x2"; result["evidence"][2]["ref"] = "doc1.md:L2"'})
+        self.env.run('call', '--session', sid, '--phase', 'proposal')
+        call = self.env.session(sid)['calls'][0]
+        summary = json.loads(Path(call['summary']).read_text())
+        self.assertTrue(summary['normalized_ids'] and summary['normalized_refs'], summary)
+        keep = Path(call['summary']).parent
+        raw = json.loads((keep / 'result.raw.json').read_text())
+        self.assertEqual((raw['evidence'][1]['id'], raw['evidence'][2]['ref']), ('x2', 'doc1.md:L2'))
+        result = json.loads((keep / 'result.json').read_text())
+        self.assertEqual((result['evidence'][1]['id'], result['evidence'][2]['ref']), ('X2', 'data:doc1.md:L2'))
+        self.assertEqual(call['result_sha256'], co.sha256((keep / 'result.json').read_bytes()))
+
+    def test_codex_bare_data_name_is_normalized_and_call_completes(self):
+        sid, call, summary = self.codex_proposal_with_ref('doc1.md:L1-L2; doc1.md:L5, brief:L1')
+        self.assertEqual((summary['status'], summary['problems']), ('COMPLETE', []), summary)
+        self.assertEqual(len(summary['normalized_refs']), 1)
+        keep = Path(call['summary']).parent
+        result = json.loads((keep / 'result.json').read_text())
+        self.assertEqual(result['evidence'][2]['ref'], 'data:doc1.md:L1-L2; data:doc1.md:L5, brief:L1')
+        raw = json.loads((keep / 'result.raw.json').read_text())
+        self.assertEqual(raw['evidence'][2]['ref'], 'doc1.md:L1-L2; doc1.md:L5, brief:L1')
+
+    def test_codex_explicit_data_ref_needs_no_normalization_and_links_as_input(self):
+        # 連結判定は ref 全体を 1 件として見るため（複数連結は従来から input にならない）、単一参照で確認する
+        _, call, summary = self.codex_proposal_with_ref('data:doc1.md:L5')
+        self.assertEqual((summary['status'], summary['normalized_refs']), ('COMPLETE', []), summary)
+        links = {l['id']: l['link'] for l in json.loads((Path(call['summary']).parent / 'links.json').read_text())['links']}
+        self.assertEqual(links['X3'], 'input')
+
+    def test_codex_data_refs_outside_lines_or_unknown_names_stay_problems(self):
+        for ref in ('doc1.md:L6', 'other.md:L1', 'data:doc1.md:L9', 'data:other.md:L1'):
+            with self.subTest(ref=ref):
+                _, _, summary = self.codex_proposal_with_ref(ref)
+                self.assertEqual((summary['status'], summary['normalized_refs']), ('INCOMPLETE', []))
+                self.assertIn('invalid input line reference', ' '.join(summary['problems']))
+
+    def test_normalization_skips_other_kinds_and_input_aliases(self):
+        sid = self.frozen_with_data(name='brief.md')
+        result = {'phase': 'proposal', 'evidence': [{'id': 'X1', 'kind': 'brief', 'ref': 'brief.md:L1'},
+                                                    {'id': 'X2', 'kind': 'file', 'ref': 'brief.md:L1'}]}
+        self.assertEqual(co.normalize_data_refs(result, self.env.session(sid)), [])
+        self.assertEqual([e['ref'] for e in result['evidence']], ['brief.md:L1', 'brief.md:L1'])
+
+    def test_claude_freeze_accepts_data_refs_and_normalizes_bare_names(self):
+        sid = self.frozen_with_data()
+        self.env.ok('call', '--session', sid, '--phase', 'proposal')
+        base = self.env.claude_proposal(sid)
+        for ref in ('data:doc1.md:L6', 'data:other.md:L1', 'doc1.md:2'):
+            proposal = copy.deepcopy(base)
+            proposal['evidence'].append({'id': 'E5', 'kind': 'brief', 'ref': ref, 'observation': 'x'})
+            with self.subTest(ref=ref):
+                path = self.env.file('data-proposal.json', proposal)
+                self.assertEqual(self.env.run('freeze', '--session', sid, '--side', 'claude', '--file', path)[0]['status'], 'REFUSED')
+        proposal = copy.deepcopy(base)
+        proposal['evidence'].append({'id': 'E5', 'kind': 'brief', 'ref': 'doc1.md:2-3; data:doc1.md:L5', 'observation': 'x'})
+        path = self.env.file('data-proposal.json', proposal)
+        output = self.env.ok('freeze', '--session', sid, '--side', 'claude', '--file', path, '--normalize-refs')
+        self.assertEqual(len(output['normalized_refs']), 1)
+        frozen = co.read_json_artifact(sid, 'claude/proposal.json')
+        self.assertIn('data:doc1.md:L2-L3; data:doc1.md:L5', [e['ref'] for e in frozen['evidence']])
+
+    def test_ledger_accepts_data_refs_within_lines(self):
+        sid = self.frozen_with_data()
+        self.env.ok('call', '--session', sid, '--phase', 'proposal')
+        proposal = self.env.file('proposal.json', self.env.claude_proposal(sid))
+        self.env.ok('freeze', '--session', sid, '--side', 'claude', '--file', proposal)
+        self.env.ok('reveal', '--session', sid)
+        for ref in ('data:doc1.md:L9', 'data:other.md:L1', 'doc1.md:9'):
+            issue = fx.issue('I1')
+            issue['claude']['evidence_ids'] = [ref]
+            self.env.write_artifact(sid, 'ledger.json', fx.ledger([issue]))
+            with self.subTest(ref=ref):
+                output = self.env.run('ledger', 'validate', '--session', sid, '--stage', 'pre-debate', '--normalize-refs')[0]
+                self.assertEqual(output['status'], 'INVALID')
+        issue = fx.issue('I1')
+        issue['claude']['evidence_ids'] = ['doc1.md:2-5', 'data:doc1.md:L1']
+        self.env.write_artifact(sid, 'ledger.json', fx.ledger([issue]))
+        self.env.ok('ledger', 'validate', '--session', sid, '--stage', 'pre-debate', '--normalize-refs')
+        saved = co.read_json_artifact(sid, 'ledger.json')
+        self.assertEqual(saved['issues'][0]['claude']['evidence_ids'], ['data:doc1.md:L2-L5', 'data:doc1.md:L1'])
+        self.assertEqual(co.ledger_ids_from_refs(self.env.session(sid), ['data:doc1.md:L3', 'doc1.md:L3']),
+                         ['data:doc1.md:L3'])
+
+
 if __name__ == '__main__':
     unittest.main()

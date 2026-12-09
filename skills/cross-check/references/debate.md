@@ -90,7 +90,7 @@ Claude와 Codex가 같은 중립 입력으로 **각자 조사·설계한 뒤** �
 - 근거 연결(`*_links.json`·summary `links`): 파일 인용(`path:Lx-Ly`)은 같은 세션의 **완료된** 셸 도구 기록이 같은 파이프라인 안에서 그 파일의 해당 범위를 읽었고(`sed -n 'a,bp' 파일`, `nl`/`cat 파일 | sed -n 'a,bp'`, `head -n N 파일`, 범위 지정 없는 `cat`/`nl` 전체 읽기, 또는 `rg -n`/`grep -n` 출력에 해당 줄 번호 전부) 출력이 인용 범위 줄 수 이상이면 `excerpt`, 그 밖의 경로 일치는 `mention`이다. 읽은 뒤 후단에 `head`·`tail`·`grep` 등 필터가 있거나, 범위가 다른 파이프라인(`&&`·`;` 뒤)의 것이거나, 출력이 비었으면 `mention`이다. 등록된 Claude 근거(`E<n>`)와 그 범위 안 인용은 `excerpt`, URL·자유 문구는 `mention`. 기존 `linked` 키는 `excerpt + mention`으로 유지한다.
 
 - 쟁점 ID는 `I<n>`(Claude)·`C<n>`(Codex 비평) 등 대문자+숫자이며 Codex 출력의 `issue_id`와 같게 쓴다. 입장은 `pending|proposed|accept|reject|conditional|open`, 판정 방법은 `pending|source-text|reproduction|user-decision|undecidable`이다.
-- high·medium 쟁점은 최종 단계에서 양측 stance와 판정 방법이 모두 있어야 한다. `type=fact`는 사용자 결정으로 판정하지 않으며, confirmed/refuted에는 방법과 근거 ID가 필요하다. 근거 ID는 등록된 `E<n>`, Codex 제안의 `X<n>`, `brief:Ln`·`scope:Ln`·`index:Ln`만 쓴다.
+- high·medium 쟁점은 최종 단계에서 양측 stance와 판정 방법이 모두 있어야 한다. `type=fact`는 사용자 결정으로 판정하지 않으며, confirmed/refuted에는 방법과 근거 ID가 필요하다. 근거 ID는 등록된 `E<n>`, Codex 제안의 `X<n>`, `brief:Ln`·`scope:Ln`·`index:Ln`, 첨부 데이터(`--data`)의 `data:<파일명>:Ln`만 쓴다. `data:` 참조도 실제 줄 범위(Codex가 sed/rg로 보는 줄 번호)를 검사한다. Codex 제안의 kind=brief 근거가 첨부 파일명만으로 쓴 줄 참조(`doc.md:L3-L5`)는 이름이 첨부 데이터와 정확히 일치하고 범위가 유효할 때만 runner가 `data:` 형식으로 고치고(원문 `result.raw.json`, 내역 summary `normalized_refs`), Claude 쪽은 `--normalize-refs`가 같은 규칙으로 고친다.
 - Claude가 실행한 결과는 관찰 출처의 하나일 뿐이다. 두 AI의 합의는 증거가 아니며 합의율·채택률을 품질 지표로 쓰지 않는다.
 - 상태는 실행(`states.execution`)·근거 충분성·합의를 분리해 기록한다.
 

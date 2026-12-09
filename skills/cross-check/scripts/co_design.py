@@ -198,6 +198,11 @@ HOOK_DENIAL_STDERR = CC.HOOK_DENIAL_STDERR
 MAX_STDERR_PENDING = CC.MAX_STDERR_PENDING
 HOOK_DENIAL = re.compile(r'PreToolUse hook|blocked by .{0,40}hook', re.IGNORECASE)
 INPUT_REF = re.compile(r'(brief|scope|index|synthesis):L(\d+)(?:-L?(\d+))?')
+# 添付データ（freeze-inputs --data）の行参照。名前は添付時の ASCII 名規則と同じ。行数は input_line_counts の 'data:<名前>'。
+DATA_NAME = r'[A-Za-z0-9][A-Za-z0-9._-]{0,99}'
+DATA_REF = re.compile(r'data:(' + DATA_NAME + r'):L(\d+)(?:-L?(\d+))?')
+# 添付データ名が入力文書の別名と重なる場合は入力文書を優先し、名前だけの参照を data: に直さない。
+RESERVED_INPUT_ALIASES = {'brief', 'brief.md', 'scope', 'scope.json', 'index', 'evidence_index.md', 'synthesis', 'data'}
 # 討論・fidelity の引用は "X6: path:L1-L2" のように根拠 ID を前置することがある（E2E-6 実測）。
 PREFIXED_REF = re.compile(r'([EX]\d{1,4})\s*(?::|-|\u2013|\u2014)\s*(.*)', re.S)
 LEDGER_REF = re.compile(r'ledger:([A-Z]{1,2}\d{1,4})')
@@ -834,6 +839,22 @@ def phase_call(session, phase):
 
 def input_text(sid, name):
     return read_artifact(sid, 'inputs/' + INPUT_FILES[name], MAX_INPUT).decode('utf-8')
+
+
+def input_line_counts(session):
+    """入力行参照の検査に使う行数。brief/scope/index に加え、添付データを 'data:<名前>' キーで持つ。
+
+    添付データは Codex が sed・rg 等で読む行番号に合わせ、改行数（末尾に改行のない最終行は 1 行加算）で数える。
+    読めない添付データはキーを作らず、その data: 参照は範囲外として扱う（受理側に倒さない）。"""
+    sid = session['sid']
+    counts = {name: len(input_text(sid, name).splitlines()) for name in INPUT_FILES}
+    for name in session.get('data') or {}:
+        try:
+            data = read_artifact(sid, 'inputs/data/' + name, MAX_DATA_FILE)
+        except (Refused, OSError):
+            continue
+        counts['data:' + name] = data.count(b'\n') + (1 if data and not data.endswith(b'\n') else 0)
+    return counts
 
 
 def verify_frozen(session):
@@ -1607,6 +1628,11 @@ def link_ref_detail(ref, tools, line_counts, known_ids=()):
         first, last = int(match.group(2)), int(match.group(3) or match.group(2))
         ok = 1 <= first <= last <= line_counts.get(match.group(1), 0)
         return ('input' if ok else 'unbacked'), [], None
+    match = DATA_REF.fullmatch(ref)
+    if match:
+        first, last = int(match.group(2)), int(match.group(3) or match.group(2))
+        ok = 1 <= first <= last <= line_counts.get('data:' + match.group(1), 0)
+        return ('input' if ok else 'unbacked'), [], None
     if EVIDENCE_ID.fullmatch(ref):
         return ('linked', [], 'mention') if ref in known_ids else ('unbacked', [], None)
     if ref.startswith(('http://', 'https://')):
@@ -1681,6 +1707,9 @@ def _ref_target(ref):
     match = INPUT_REF.fullmatch(ref.strip())
     if match:
         return match.group(1)
+    match = DATA_REF.fullmatch(ref.strip())
+    if match:
+        return 'data:' + match.group(1)
     match = file_ref(ref)
     return normalize_path(match.group('path')) if match else None
 
@@ -1688,7 +1717,7 @@ def _ref_target(ref):
 def link_context(session, phase, result):
     """引用の解決に使う情報（入力行数、両側の根拠 ID、ledger ID、参照可能な過去出力）。"""
     sid = session['sid']
-    counts = {name: len(input_text(sid, name).splitlines()) for name in INPUT_FILES}
+    counts = input_line_counts(session)
     try:
         counts['synthesis'] = len(read_artifact(sid, 'synthesis.json').decode('utf-8').splitlines())
     except (Refused, OSError, UnicodeError):
@@ -1836,6 +1865,40 @@ def normalize_ids(result, phase):
     result.update(replace(result))
     return [f'{old} -> {new}' for old, new in sorted(mapping.items())]
 
+
+def normalize_data_refs(result, session):
+    """Codex 提案の kind=brief 根拠で、添付データをファイル名だけで引いた行参照を data:<名前>:Lx-Ly に直す。
+
+    2026-12-08 実測: 添付 .md を "doc1.md:L122-L160; doc1.md:L277-L302" と引き、入力行参照として解決できず
+    根拠が unbacked・呼び出しが INCOMPLETE になった。名前が添付データ名と完全一致し、行範囲が実在する部分だけを直す。
+    それ以外（不一致・範囲外・入力文書の別名と重なる名前）は変えずに従来どおり意味検証へ回す。"""
+    names = set(session.get('data') or {}) - RESERVED_INPUT_ALIASES
+    if not names or result.get('phase') != 'proposal':
+        return []
+    counts = input_line_counts(session)
+    alias = re.compile(r'(' + DATA_NAME + r'):L?(\d+)(?:-L?(\d+))?')
+    changes = []
+    for entry in result.get('evidence', []):
+        if entry.get('kind') != 'brief' or not isinstance(entry.get('ref'), str):
+            continue
+        parts = re.split(r'(\s*[;,]\s*)', entry['ref'])
+        for i in range(0, len(parts), 2):
+            core = parts[i].strip()
+            match = alias.fullmatch(core)
+            if not match or match[1] not in names:
+                continue
+            a, b = int(match[2]), int(match[3] or match[2])
+            if not 1 <= a <= b <= counts.get('data:' + match[1], 0):
+                continue
+            canonical = f'data:{match[1]}:L{a}' + (f'-L{b}' if match[3] else '')
+            parts[i] = parts[i].replace(core, canonical, 1)
+        new = ''.join(parts)
+        if new != entry['ref']:
+            changes.append(f"{entry.get('id')}: {entry['ref'][:80]} -> {new[:80]}")
+            entry['ref'] = new
+    return changes
+
+
 def proposal_semantics(result, side, session):
     problems = []
     if result['phase'] != 'proposal' or result['side'] != side:
@@ -1844,7 +1907,7 @@ def proposal_semantics(result, side, session):
     ids = [e['id'] for e in result['evidence']]
     if len(ids) != len(set(ids)) or any(not re.fullmatch(prefix + r'\d{1,4}', i) for i in ids):
         raise SchemaError(f'evidence ids must be unique {prefix}<n>')
-    counts = {name: len(input_text(session['sid'], name).splitlines()) for name in INPUT_FILES}
+    counts = input_line_counts(session)
     registered = {e['id'] for e in session['evidence']}
     for entry in result['evidence']:
         if entry['kind'] == 'brief':
@@ -2692,7 +2755,7 @@ def run_call(session, phase, call_index, request, codex, scope, on_start=None):
         monitor.violations.append(reason)
     result = None
     digests = {}
-    normalized = []
+    normalized, ref_changes = [], []
     if reason is None:
         try:
             data, _, _ = read_source(result_path, MAX_RESULT, allow_session_files=True)
@@ -2702,7 +2765,8 @@ def run_call(session, phase, call_index, request, codex, scope, on_start=None):
             result = decode_json(data)
             validate_doc(result, PHASE_SCHEMA[phase])
             normalized = normalize_ids(result, phase)
-            if normalized:
+            ref_changes = normalize_data_refs(result, session) if phase == 'proposal' else []
+            if normalized or ref_changes:
                 # reveal はここで記録したハッシュの result.json を公開するので、正規化版を結果とし原文は別に残す。
                 write_private(keep_dir / 'result.raw.json', data)
                 data = dump(result)
@@ -2746,7 +2810,8 @@ def run_call(session, phase, call_index, request, codex, scope, on_start=None):
         'tool_counts': monitor.tool_counts, 'violations': monitor.violations, 'usage': monitor.usage,
         'elapsed_seconds': elapsed, 'exit_code': code, 'timeout_seconds': round(timeout, 2),
         'problems': problems, 'links': links['counts'] if links else None, 'discarded': discarded,
-        'normalized_ids': normalized, 'partial_messages': str(partial) if partial else None,
+        'normalized_ids': normalized, 'normalized_refs': ref_changes,
+        'partial_messages': str(partial) if partial else None,
         'session': sid, 'call_index': call_index,
     }
     write_private(keep_dir / 'summary.json', dump(summary))
@@ -3339,7 +3404,7 @@ def validate_ledger(session, ledger, stage, critique=False):
     if len(ids) != len(set(ids)) or any(not ISSUE_ID.fullmatch(i) for i in ids):
         raise SchemaError('issue ids must be unique ids such as I3 or C1')
     known = known_evidence(session)
-    counts = {name: len(input_text(session['sid'], name).splitlines()) for name in INPUT_FILES}
+    counts = input_line_counts(session)
     warnings = []
     for issue in ledger['issues']:
         label = issue['id']
@@ -3415,16 +3480,23 @@ def write_format_audit(sid, name, original, changes):
 
 
 def input_ref_normalizer(session, changes):
-    counts = {name: len(input_text(session['sid'], name).splitlines()) for name in INPUT_FILES}
+    counts = input_line_counts(session)
     alias = re.compile(r'(brief(?:\.md)?|scope(?:\.json)?|index|evidence_index\.md):(?:L)?(\d+)(?:-L?(\d+))?')
+    # 添付データの名前だけの参照（doc.md:12・data:doc.md:12 等）。名前が添付データと完全一致するときだけ直す。
+    data_alias = re.compile(r'(?:data:)?(' + DATA_NAME + r'):(?:L)?(\d+)(?:-L?(\d+))?')
+    data_names = set(session.get('data') or {}) - RESERVED_INPUT_ALIASES
 
     def ref(value, path):
         match = alias.fullmatch(value) if isinstance(value, str) else None
-        if not match:
-            return value
-        name = {'brief.md': 'brief', 'scope.json': 'scope', 'evidence_index.md': 'index'}.get(match[1], match[1])
+        if match:
+            name = {'brief.md': 'brief', 'scope.json': 'scope', 'evidence_index.md': 'index'}.get(match[1], match[1])
+        else:
+            match = data_alias.fullmatch(value) if isinstance(value, str) and data_names else None
+            if not match or match[1] not in data_names:
+                return value
+            name = 'data:' + match[1]
         a, b = int(match[2]), int(match[3] or match[2])
-        if not 1 <= a <= b <= counts[name]:
+        if not 1 <= a <= b <= counts.get(name, 0):
             raise SchemaError('input reference outside input lines: ' + value)
         canonical = f'{name}:L{a}' + (f'-L{b}' if match[3] else '')
         if canonical != value:
@@ -3502,7 +3574,7 @@ def scaffold_hints(session, kind, document):
             elif isinstance(value.get(key), dict):
                 shape_walk(child, value[key], here)
     shape_walk(schema, document)
-    counts = {name: len(input_text(session['sid'], name).splitlines()) for name in INPUT_FILES}
+    counts = input_line_counts(session)
     known = known_evidence(session)
     proposal = _artifact_or_none(session['sid'], 'claude/proposal.json') or {}
     proposal_only = [{'id': e['id'], 'kind': e['kind']} for e in proposal.get('evidence', []) if e['id'] not in known]
@@ -4483,10 +4555,11 @@ def blank_turn(phase, speaker, kind):
     return {'phase': phase, 'speaker': speaker, 'kind': kind, 'text': '', 'evidence_ids': [], 'would_change_if': ''}
 
 
-def ledger_ids_from_refs(session, refs):
-    """Codex の evidence_refs のうち ledger に書ける ID（登録 E・Codex X・入力行）だけを順に返す。前置 ID は ID を取る。"""
+def ledger_ids_from_refs(session, refs, counts=None):
+    """Codex の evidence_refs のうち ledger に書ける ID（登録 E・Codex X・入力行）だけを順に返す。前置 ID は ID を取る。
+    counts は呼び出し側で一度だけ計算した input_line_counts（項目ごとの添付データ再読込を避ける）。"""
     known = known_evidence(session)
-    counts = {name: len(input_text(session['sid'], name).splitlines()) for name in INPUT_FILES}
+    counts = input_line_counts(session) if counts is None else counts
     ids = []
     for ref in refs:
         ref = ref.strip()
@@ -4512,6 +4585,7 @@ def scaffold_final_ledger(session):
         issues.append(issue)
     by_id = {i['id']: i for i in issues}
     unmatched = []
+    counts = input_line_counts(session)
     for phase in ('debate', 'critique', 'rebuttal', 'round2'):
         result = codex_result(session, phase) if phase_call(session, phase) else None
         if not result:
@@ -4521,12 +4595,12 @@ def scaffold_final_ledger(session):
             if issue is None:
                 unmatched.append(item['issue_id'])
                 continue
-            ids = ledger_ids_from_refs(session, item['evidence_refs'])
-            issue['codex'] = {'position': item['argument'], 'stance': item['stance'], 'evidence_ids': ids}
+            ids = ledger_ids_from_refs(session, item['evidence_refs'], counts)
+            issue['codex'] ={'position': item['argument'], 'stance': item['stance'], 'evidence_ids': ids}
             issue['turns'].append(dict(blank_turn(TURN_PHASE[phase], 'codex', 'response'), text=item['argument'],
                                        evidence_ids=ids, would_change_if=item['would_change_if']))
         for item in result['critique_of_claude']:
-            ids = ledger_ids_from_refs(session, item['evidence_refs'])
+            ids = ledger_ids_from_refs(session, item['evidence_refs'], counts)
             issue = by_id.get(item['issue_id'])
             if issue is None:
                 # Codex 批評は title=claim、Codex の立場=alternative として原文のまま残す。
