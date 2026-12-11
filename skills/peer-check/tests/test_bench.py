@@ -11,6 +11,7 @@ BENCH = Path(__file__).resolve().parent / 'bench'
 sys.path.insert(0, str(BENCH))
 import run_bench  # noqa: E402
 import gen_long_report  # noqa: E402
+import gen_ja_mix  # noqa: E402
 
 
 def perfect_items(mode, entry):
@@ -23,7 +24,7 @@ def perfect_items(mode, entry):
         if mode == 'ja-review':
             items.append({'id': number, 'category': defect['expect'], 'original': quotes[0], 'reason': 'r'})
         else:
-            kind = 'category' if mode == 'doc-review' else 'kind'
+            kind = 'category' if run_bench.base_mode(mode) == 'doc-review' else 'kind'
             items.append({'id': number, kind: defect['expect'], 'quotes': quotes, 'problem': 'p'})
     return {'items': items}
 
@@ -61,6 +62,25 @@ class BenchTest(unittest.TestCase):
         self.assertIn('車両別の前月値の単純平均', text)
         self.assertEqual(len(key['defects']), 8)
         self.assertEqual(len(key['decoys']), 6)
+
+    def test_ja_mix_sets_use_option_block_and_expression_scoring(self):
+        for name, length in (('combined', 1500), ('combined-long', 15000)):
+            _, modes = run_bench.load_set(name)
+            entry = modes['doc-review-ja']
+            with self.subTest(set=name):
+                self.assertGreater(len(entry['text']), length)
+                self.assertIn('표현 지적 종류', run_bench.build_packet('doc-review-ja', entry['text'], entry['fill']))
+                wording = [d for d in entry['key']['defects'] if d['expect'] in run_bench.validate.EXPRESSION_CATEGORIES]
+                self.assertEqual(len(wording), 7)
+                # 日本語の欠陥の行を内容の種類で指摘しても検出にしない
+                data = perfect_items('doc-review-ja', entry)
+                for item in data['items']:
+                    if item['category'] in run_bench.validate.EXPRESSION_CATEGORIES:
+                        item['category'] = 'unclear'
+                result = run_bench.score_findings('doc-review-ja', entry['text'], data, entry['key'])
+                total = len(entry['key']['defects'])
+                self.assertEqual(result['recall'], f'{total - 7}/{total}')
+        self.assertEqual(gen_ja_mix.long(), gen_ja_mix.long())
 
     def test_main_builds_without_codex(self):
         with tempfile.TemporaryDirectory() as tmp:

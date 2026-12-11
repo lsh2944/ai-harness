@@ -1,0 +1,7 @@
+{
+ "note": "doc-review 일본어 표현 옵션(--ja). gen_long_report 보고서(약 1.56만 자, 함정 문장 6개)에 일본어 결함 7개를 넣은 문서(gen_ja_mix.long). 2026-12-11 Codex 1회: 내용 8/8·일본어 6/7(JA2 運航 변환 오류 놓침), 함정 오판 0, 입력 30,791 토큰(따로 검토 합계 60,667)",
+ "generated": {"doc-review-ja": "gen_ja_mix.long"},
+ "fill": {
+  "doc-review-ja": {"CONTEXT": "遠隔監視車両の通信品質に関する月次報告書、読者は運用部門の管理者"}
+ }
+}

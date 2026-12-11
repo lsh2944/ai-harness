@@ -2,7 +2,8 @@
 """peer-check の回帰測定キット（正解表つきの合成文書で検討精度・罠への誤検出・検証シートの分量・Codex 使用量を見る）。
 
 使い方:
-  run_bench.py --out <作業フォルダ> [--set basic subtle long-decoy] [--mode doc-review ...]   packet 作成と送信前検査だけ
+  run_bench.py --out <作業フォルダ> [--set basic subtle ...] [--mode doc-review ...]          packet 作成と送信前検査だけ
+  （doc-review-ja は doc-review の日本語表現オプション --ja。combined・combined-long セットにある）
   run_bench.py --out <作業フォルダ> --run [...]                                             Codex で検討（課金・外部送信）
   run_bench.py --out <作業フォルダ> --score-only [...]                                      既にある応答を採点し直す
 作業フォルダはリポジトリの外（一時フォルダ）を使う。結果は <作業フォルダ>/report.json と標準出力の要約。
@@ -21,10 +22,24 @@ sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(HERE))
 import validate  # noqa: E402
 import gen_long_report  # noqa: E402
+import gen_ja_mix  # noqa: E402
 
-MODES = ('doc-review', 'prompt-review', 'ja-review', 'fact-check')
-DOCUMENT_SLOT = {'doc-review': 'DOCUMENT', 'prompt-review': 'DOCUMENT', 'ja-review': 'DOCUMENT', 'fact-check': 'CLAIMS'}
-GENERATORS = {'gen_long_report': gen_long_report.generate}
+MODES = ('doc-review', 'doc-review-ja', 'prompt-review', 'ja-review', 'fact-check')
+DOCUMENT_SLOT = {'doc-review': 'DOCUMENT', 'doc-review-ja': 'DOCUMENT', 'prompt-review': 'DOCUMENT',
+                 'ja-review': 'DOCUMENT', 'fact-check': 'CLAIMS'}
+GENERATORS = {'gen_long_report': gen_long_report.generate, 'gen_ja_mix.short': gen_ja_mix.short,
+              'gen_ja_mix.long': gen_ja_mix.long}
+REVIEW_HEADING = '## 검토용 블록'
+# 測定モードのうちスキルのオプションを使うもの: スキル上のモード・テンプレートの検討用ブロック見出し・実行器と検査器に付けるオプション
+VARIANTS = {'doc-review-ja': ('doc-review', '## 검토용 블록 — 일본어 표현 포함', ['--ja'])}
+
+
+def base_mode(mode):
+    return VARIANTS[mode][0] if mode in VARIANTS else mode
+
+
+def mode_flags(mode):
+    return VARIANTS[mode][2] if mode in VARIANTS else []
 
 
 def set_names():
@@ -51,8 +66,8 @@ def load_set(name):
 
 
 def review_block(mode):
-    lines = (TEMPLATES / f'{mode}.md').read_text(encoding='utf-8').splitlines()
-    start = lines.index('## 검토용 블록')
+    lines = (TEMPLATES / f'{base_mode(mode)}.md').read_text(encoding='utf-8').splitlines()
+    start = lines.index(VARIANTS[mode][1] if mode in VARIANTS else REVIEW_HEADING)
     opened = next(i for i in range(start, len(lines)) if lines[i].startswith('````text'))
     closed = next(i for i in range(opened + 1, len(lines)) if lines[i] == '````')
     return '\n'.join(lines[opened + 1:closed]) + '\n'
@@ -102,20 +117,25 @@ def quote_lines(locator, quote):
 
 
 def score_findings(mode, text, data, key):
-    """指摘と正解表を行で照合する。pair の欠陥は全アンカーに触れた指摘だけを検出とし、罠に触れた指摘は誤検出候補とする。"""
+    """指摘と正解表を行で照合する。pair の欠陥は全アンカーに触れた指摘だけを検出とし、罠に触れた指摘は誤検出候補とする。
+    doc-review-ja の日本語の欠陥（期待が表現の種類）は、表現の種類の指摘で触れたときだけ検出とする
+    （内容の指摘が同じ行を引用しても日本語の誤りを見つけたことにはならない）。"""
     if mode == 'ja-review':
         locator = validate.Locator(text, validate.SPACE_KEEP, within_paragraph=False)
         found = [(i['id'], i['category'], quote_lines(locator, i['original']), i['reason']) for i in data['items']]
     else:
         locator = validate.Locator(text, validate.QUOTE_KEEP, files=mode == 'prompt-review')
-        kind = 'category' if mode == 'doc-review' else 'kind'
+        kind = 'category' if base_mode(mode) == 'doc-review' else 'kind'
         found = [(i['id'], i[kind], set().union(set(), *[quote_lines(locator, q) for q in i['quotes']]), i['problem'])
                  for i in data['items']]
+    expression = validate.EXPRESSION_CATEGORIES
     used, defects, decoys = set(), [], []
     for defect in key['defects']:
         ranges = [line_range(text, a) for a in defect['anchors']]
         need = all if defect.get('pair') else any
-        hits = [(f, c) for f, c, lines, _ in found if need(lines & r for r in ranges)]
+        wording = mode == 'doc-review-ja' and defect['expect'] in expression
+        hits = [(f, c) for f, c, lines, _ in found
+                if need(lines & r for r in ranges) and (not wording or c in expression)]
         near = [(f, c) for f, c, lines, _ in found if any(lines & r for r in ranges) and (f, c) not in hits]
         used |= {f for f, _ in hits + near}
         defects.append({'id': defect['id'], 'expect': defect['expect'], 'hit': bool(hits),
@@ -151,8 +171,8 @@ def score(folder, mode, entry):
             result['verdicts'] = {c: {'expect': want, 'got': got.get(c)} for c, want in entry['key'].items()}
             result['correct'] = f"{sum(v['expect'] == v['got'] for v in result['verdicts'].values())}/{len(entry['key'])}"
         return result
-    result['check'] = run_script(SCRIPTS / 'validate.py', 'response', response, '--mode', mode, '--source',
-                                 folder / 'source.md', '--sheet', sheet)
+    result['check'] = run_script(SCRIPTS / 'validate.py', 'response', response, '--mode', base_mode(mode), '--source',
+                                 folder / 'source.md', '--sheet', sheet, *mode_flags(mode))
     if result['check'][0] != 0:
         return result
     data = validate.extract_json(response.read_text(encoding='utf-8'))
@@ -190,8 +210,8 @@ def main(argv=None):
                     failed = True
                     continue
                 if args.run:
-                    code, output = run_script(SCRIPTS / 'codex_review.py', '--mode', mode, '--packet', packet,
-                                              '--out', folder, '--timeout', args.timeout)
+                    code, output = run_script(SCRIPTS / 'codex_review.py', '--mode', base_mode(mode), '--packet',
+                                              packet, '--out', folder, '--timeout', args.timeout, *mode_flags(mode))
                     failed |= code != 0
             report[name][mode] = score(folder, mode, modes[mode])
     out.mkdir(parents=True, exist_ok=True)
