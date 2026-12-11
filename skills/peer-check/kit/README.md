@@ -47,11 +47,11 @@ Claude Code·Codex 같은 실행 환경 없이 **채팅 웹 앱(ChatGPT 웹, Cla
 ## doc-review (문서 전체 피드백)
 
 1. 문서를 텍스트로 준비한다. docx는 Python이 있으면 `python3 <peer-check 폴더>/scripts/validate.py extract 문서.docx --out source.md`, 없으면 Word에서 텍스트로 저장한다(표는 셀이 탭으로 구분되고 행마다 한 줄이 된다). 그림 내용은 넘어가지 않으니 그림 누락 지적은 무시한다.
-2. 문서를 쓰지 않은 대화(가능하면 다른 회사 AI)에 `templates/doc-review.md`의 **검토용 블록**을 붙여넣고 `<<<CONTEXT>>>`(문서 종류·독자 한 줄)와 `<<<DOCUMENT>>>`를 채운다.
+2. 문서를 쓰지 않은 대화(가능하면 다른 회사 AI)에 `templates/doc-review.md`의 **검토용 블록**을 붙여넣고 `<<<CONTEXT>>>`(문서 종류·독자 한 줄)와 `<<<DOCUMENT>>>`를 채운다. 일본어 문서의 표현(오탈자·문체 등)도 함께 보려면 **검토용 블록 — 일본어 표현 포함**을 대신 붙여넣는다(표현까지 꼼꼼히 봐야 하면 ja-review를 따로 한다).
 3. 응답 확인:
-   - Python이 있으면: `python3 <peer-check 폴더>/scripts/validate.py response response.md --mode doc-review --source source.md`
+   - Python이 있으면: `python3 <peer-check 폴더>/scripts/validate.py response response.md --mode doc-review --source source.md`(일본어 표현 포함 블록을 썼으면 `--ja`를 붙인다)
    - 없으면 템플릿 끝의 체크리스트로 확인한다.
-4. data_mismatch·error는 문서의 수치로 직접 다시 계산하고, missing은 문서에서 정말 없는지 검색한 뒤 반영 여부를 정한다.
+4. data_mismatch·error는 문서의 수치로 직접 다시 계산하고, missing은 문서에서 정말 없는지 검색한 뒤 반영 여부를 정한다. 표현 지적(typo·style 등)은 ja-review 4번처럼 `meaning_change`를 보고 반영한다.
 
 ## prompt-review (AI 지침·프롬프트 문서 검토)
 

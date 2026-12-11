@@ -2,7 +2,7 @@
 name: peer-check
 description: 작성 AI와 다른 검토 AI로 일본어 문서 교정(ja-review, 오탈자·이상한 표현·문체), 리서치 사실(fact-check), 한·영·일 번역(translate), 문서 전체 피드백(doc-review, 누락·오류·데이터 불일치·이해 어려운 곳), AI 지침·프롬프트 문서(prompt-review)를 교차 확인한다. 검토 AI는 Codex CLI 자동 호출, 다른 채팅 AI 웹 앱(붙여넣기 중계), 맥락을 공유하지 않는 새 에이전트 중에서 고른다. 수동 호출 전용.
 disable-model-invocation: true
-argument-hint: "[ja-review | fact-check | translate | doc-review | prompt-review] (나머지는 대화로 묻는다. 직접 줄 때: <대상> --reviewer codex|web|self --from/--to ko|en|ja --translation --terms --word)"
+argument-hint: "[ja-review | fact-check | translate | doc-review | prompt-review] (나머지는 대화로 묻는다. 직접 줄 때: <대상> --reviewer codex|web|self --from/--to ko|en|ja --translation --terms --ja --word)"
 ---
 
 # peer-check — 작성/검토 분리 교차 확인
@@ -24,6 +24,7 @@ argument-hint: "[ja-review | fact-check | translate | doc-review | prompt-review
 | 번역 방향 | `--from` `--to` | translate 전용. `ko` `en` `ja` 중 하나씩, 서로 달라야 한다. 목록 밖 언어나 출발=도착이면 지원 언어 안에서 다시 묻는다 |
 | 기존 번역본 | `--translation` | translate 전용. 있으면 번역을 건너뛰고 검토만 |
 | 용어 지정 | `--terms` | ja-review·translate. 템플릿 `<<<TERMS>>>`에 넣을 용어 목록(없으면 비움) |
+| 일본어 표현 | `--ja` | doc-review 전용. 내용 검토와 함께 일본어 표현(ja-review 범위: 오탈자·변환 오류·문체·경어·용어·문법)도 본다. 템플릿의 "일본어 표현 포함" 블록을 쓴다 |
 | 검토자 | `--reviewer codex` / `web` / `self` | `codex` Codex CLI를 실행 엔진이 자동 호출(붙여넣기 없음) / `web` 다른 채팅 AI 웹 앱에 사용자가 붙여넣기(어떤 AI인지도 받는다) / `self` 실행 엔진의 맥락 미공유 새 에이전트·별도 실행 |
 | 추가 검출어 | `--word` | 검토자가 `codex`·`web`(외부 전송)일 때만. 송신 전 검사에 더할 회사명·사내 시스템명 등 |
 
@@ -40,13 +41,13 @@ Claude Code는 선택지 질문 도구(AskUserQuestion, 한 번에 최대 4문�
    - translate: ① 번역 방향 ② 기존 번역본(없음=새로 번역 / 있음=Other에 경로) ③ 검토자 ④ 용어 지정(없음 / Other에 입력)
    - ja-review: ① (필요 시) 텍스트 종류 ② 검토자 ③ 용어 지정
    - fact-check: ① (필요 시) 텍스트 종류 ② 검토자
-   - doc-review: ① 문서 종류·독자(예: "실증 실적 보고서, 독자는 발주처 담당자" / Other) ② 검토자
+   - doc-review: ① 문서 종류·독자(예: "실증 실적 보고서, 독자는 발주처 담당자" / Other) ② 검토자 ③ (문서 본문에 가나가 있을 때만) 일본어 표현 — "함께 검토 (권장)" / "내용만". 질문 문구에 "표현까지 꼼꼼히 봐야 하는 중요한 문서는 '내용만'을 고르고 ja-review를 따로 실행"이라고 적는다(2026-12-11 실측: 함께 검토하면 따로 검토할 때보다 입력 토큰 약 −49%, 긴 문서에서 미묘한 변환 오류 1건을 놓침). 가나가 없으면 묻지 않고 끈다.
    - prompt-review: ① 문서 용도(스킬 정의 SKILL.md / 프로젝트·전역 지침 / 에이전트 정의 / Other) ② 검토자
    - **검토자 선택지:** Codex CLI를 찾을 수 있으면(4절 실행기가 찾는 경로: ChatGPT 앱 동봉 경로 또는 PATH의 `codex`) "Codex 자동 (권장)"을 맨 위에 둔다. 이어서 "ChatGPT 웹에 붙여넣기" / "다른 웹 AI(Other에 이름)" / self. self 문구는 실행 엔진 기준으로 적는다(Claude Code: "Claude 서브에이전트(같은 모델, 단일)", Codex: "Codex 별도 실행(같은 모델, 단일)"). 실행 엔진이 Codex면 `codex` 검토자도 같은 모델이므로 "(같은 모델, 단일)"을 붙인다.
    - **번역 방향 권장안:** 실행 엔진이 원문 글자(한글·가나/한자·라틴 문자)를 보고 출발 언어를 추정해 맨 위 선택지에 "(권장: 원문이 ○○로 보임)"을 붙인다. 기본 쌍은 ko→en, en→ko, ja→ko이고, 나머지 선택지는 같은 출발 언어의 다른 도착 언어와 "직접 입력"이다. 섞여 있거나 판단이 어려우면 권장 표시 없이 ko→en / en→ko / ja→ko를 보인다. 권장은 표시일 뿐이며 사용자가 고른 값만 쓴다.
 4. **추가 검출어** — 검토자가 codex·web일 때만: 없음 / Other에 단어 입력(쉼표로 여러 개).
 
-모든 설정이 정해지면 한 줄로 요약해 알리고(예: `doc-review · 報告書.docx · 검토=Codex 자동`) 별도 확인 없이 1절로 진행한다. codex·web을 고른 것은 문서를 외부 AI로 보내는 데 동의한 것으로 보되, 송신 전 검사(3절)에서 검출되면 다시 멈춘다.
+모든 설정이 정해지면 한 줄로 요약해 알리고(예: `doc-review(+일본어 표현) · 報告書.docx · 검토=Codex 자동`) 별도 확인 없이 1절로 진행한다. codex·web을 고른 것은 문서를 외부 AI로 보내는 데 동의한 것으로 보되, 송신 전 검사(3절)에서 검출되면 다시 멈춘다.
 
 ## 1. 작업 폴더
 
@@ -99,6 +100,7 @@ docx 대상은 먼저 텍스트로 뽑는다. md·txt는 그대로 복사한다.
   - 검사기는 ```·~~~ 펜스 코드와 인라인 코드·URL만 보호 대상으로 인식한다. 코드 블록은 줄 끝 공백·공통 들여쓰기 차이만 무시한다.
 - **doc-review**
   - 문서를 `source.md`에 둔다. 작성 단계는 없다. 검토자에게는 문서와 문서 종류·독자 한 줄(`<<<CONTEXT>>>`)만 넘긴다.
+  - 일본어 표현 옵션을 켰으면 템플릿의 **검토용 블록 — 일본어 표현 포함**을 쓰고, 4절 실행·5절 검사에 `--ja`를 붙인다. 끄면 기본 검토용 블록을 쓰고 `--ja`를 붙이지 않는다(블록과 `--ja`가 어긋나면 형식 검사에서 실패한다).
 - **prompt-review**
   - 대상을 `source.md`에 둔다. 여러 파일이면 각 파일 앞에 `=== FILE: <경로> ===` 줄을 넣어 이어 붙인다. 머리말 바로 다음 줄부터 파일 내용을 그대로 붙이고 빈 줄을 더하지 않는다(검사기가 이 형식으로 파일 경계와 파일 기준 줄 번호를 계산한다). 경로는 저장소 기준 상대 경로나 파일 이름만 쓴다(홈 경로·사용자명이 외부로 나가지 않게). 작성 단계는 없다.
   - 검토자에게는 문서와 용도만 넘긴다. 문서를 쓴 의도·저장소 사정·실행 엔진의 의견은 넘기지 않는다.
@@ -132,7 +134,7 @@ docx 대상은 먼저 텍스트로 뽑는다. md·txt는 그대로 복사한다.
 - **codex**: 실행기가 Codex CLI를 읽기 전용 샌드박스·일회성 세션·모드별 출력 스키마로 1회 호출한다. 도구는 쓰게 하지 않고(fact-check만 웹 검색 허용), 도구 사용·훅 거부·시간 초과를 감지하면 즉시 멈춘다. 응답은 `response.md`에, 실행 기록은 `run.json`·`events.jsonl`·`stderr.log`에 남는다.
 
   ```bash
-  {{PY}} "{{SKILL_DIR}}/scripts/codex_review.py" --mode <모드> --packet <작업 폴더>/packet.md --out <작업 폴더> [--tag part<N>] [--timeout 900]
+  {{PY}} "{{SKILL_DIR}}/scripts/codex_review.py" --mode <모드> --packet <작업 폴더>/packet.md --out <작업 폴더> [--tag part<N>] [--timeout 900] [--ja]
   ```
 
   - Claude Code에서는 Bash 백그라운드 실행으로 돌리고 완료 알림을 기다린다(3만 자 문서 doc-review 실측 약 4분). `--timeout`은 1~3600초(기본 900).
@@ -153,7 +155,7 @@ docx 대상은 먼저 텍스트로 뽑는다. md·txt는 그대로 복사한다.
 {{PY}} "{{SKILL_DIR}}/scripts/validate.py" response <작업 폴더>/response.md --mode ja-review --source <작업 폴더>/source.md --sheet <작업 폴더>/sheet.md
 {{PY}} "{{SKILL_DIR}}/scripts/validate.py" response <작업 폴더>/response.md --mode fact-check --claims <작업 폴더>/claims.json --claim-sources <작업 폴더>/claim_sources.json --sheet <작업 폴더>/sheet.md
 {{PY}} "{{SKILL_DIR}}/scripts/validate.py" response <작업 폴더>/response.md --mode translate --source <작업 폴더>/source.md --translation <작업 폴더>/translation.md --sheet <작업 폴더>/sheet.md
-{{PY}} "{{SKILL_DIR}}/scripts/validate.py" response <작업 폴더>/response.md --mode doc-review --source <작업 폴더>/source.md --sheet <작업 폴더>/sheet.md
+{{PY}} "{{SKILL_DIR}}/scripts/validate.py" response <작업 폴더>/response.md --mode doc-review --source <작업 폴더>/source.md --sheet <작업 폴더>/sheet.md [--ja]
 {{PY}} "{{SKILL_DIR}}/scripts/validate.py" response <작업 폴더>/response.md --mode prompt-review --source <작업 폴더>/source.md --sheet <작업 폴더>/sheet.md
 ```
 
@@ -162,6 +164,7 @@ docx 대상은 먼저 텍스트로 뽑는다. md·txt는 그대로 복사한다.
 - **`--sheet`는 검사 대상 원문(translate는 원문+번역 합계)이 3천 자 이상일 때 붙인다.** 시트 분량은 문서 길이와 무관하게 지적 수에 비례(지적당 약 260~570자)하므로 긴 문서에서만 읽을 양이 준다(2026-12-03 실측: 원문 1.6만 자 −53%, 3.2만 자 −71% / 0.9천 자 −9%, 1.7천 자 +6%). 3천 자 미만이면 생략하고 6절에서 응답과 원문을 직접 본다. fact-check는 원문이 없으므로 주장·출처 대조표가 필요할 때만 붙인다(출처 중복은 시트 없이도 출력된다).
 - 통과(종료 코드 0)하면 `--sheet` 파일에 지적별 내용·**모든 일치 위치**(줄 번호, 최대 10곳 나열 후 "외 n곳")·앞뒤 1줄 문맥(줄당 300자)을 쓴다. 줄 번호는 검사에 준 파일 기준이다(가림 사본을 줬으면 사본 기준). 종료 코드 2(형식 오류)·1(입력 오류, 시트 쓰기 실패 포함)이면 시트를 쓰지도 바꾸지도 않아 이전 실행의 시트가 남을 수 있으므로, **이번 검사가 종료 코드 0일 때만** 시트를 근거로 쓴다.
 - doc-review·prompt-review 인용은 한 문단(빈 줄로 구분, 코드 블록 안의 빈 줄은 제외) 안에서만 일치로 인정하고, 두 곳 인용(`data_mismatch`·`contradiction`)은 서로 다른 문자열이 겹치지 않는 두 위치에 맞아야 통과한다. prompt-review의 여러 파일 연결은 인용이 한 파일 안(머리말 줄 제외)에 있어야 하고(서로 다른 파일의 두 인용으로 `contradiction`을 지적하는 것은 허용), 시트 위치를 `경로:L줄`(그 파일 기준)로 표시한다.
+- doc-review `--ja`(일본어 표현 옵션)는 표현 종류(typo·style·keigo·terminology·grammar)를 허용하고, 모든 지적에 `meaning_change`를, 표현 지적에는 인용 1개(고칠 범위)를 요구한다. 시트는 표현 지적 머리에 `meaning_change`를 붙인다. `--ja` 없이 표현 종류가 오면 형식 오류다.
 - fact-check는 `--claim-sources`를 주면 작성 쪽과 같은 URL(스킴·호스트 대소문자, `#` 이후, 끝 `/` 무시)을 낸 판정을 `출처 중복`으로 출력한다. 형식 오류가 아니므로 재요청하지 않는다.
 
 - 종료 코드: 0 = 통과, 2 = 형식 불일치, 1 = 입력·사용법 오류(파일 없음·옵션 오류, translate의 원문·번역 문단 수 불일치). 1은 검토 AI에 재요청하지 않는다. 실행 엔진이 만든 입력이면 실행 엔진이 고치고, 사용자가 준 파일(`--translation` 번역본 등)이면 고치지 말고 사용자에게 고르게 한다.
@@ -196,6 +199,7 @@ docx 대상은 먼저 텍스트로 뽑는다. md·txt는 그대로 복사한다.
 - **doc-review**
   - 실행 엔진이 지적마다 다시 확인한다: `data_mismatch`·`error`는 문서의 수치로 **직접 다시 계산**하고(필요하면 Python), `missing`은 문서 전체에서 정말 없는지 검색한다(추출하지 않은 머리글·바닥글·그림 안에 있을 수 있으면 원본 docx를 확인한다). 그림에 관한 지적은 docx에 그림이 실제로 있는지 확인한다. 확인된 것은 "수용", 오탐은 근거와 함께 "반려", 문서 밖 자료가 있어야 판단할 수 있으면 "확인 필요"로 둔다.
   - 결과물은 **피드백 보고서**다. docx 원본은 고치지 않는다. md·txt는 사용자가 요청할 때만 수용 항목을 반영한다(반영 전 목록 확인).
+  - **일본어 표현 옵션**이면 지적을 두 갈래로 처리한다. 내용 지적(missing·error·data_mismatch·unclear·other)은 위와 같이 피드백 보고서로 낸다. 표현 지적(typo·style·keigo·terminology·grammar)은 ja-review와 같이 처리한다: `meaning_change: false`도 실행 엔진이 의미가 같은지 다시 보고, `true`는 항목별로 사용자에게 묻는다. 반영 위치는 인용(공백·`*`·백틱 무시 대조)을 원문에서 다시 찾아 정하고, 0곳·여러 곳이면 후보를 보여 고르게 한다. 반영안 목록을 사용자가 확인한 뒤 md·txt는 한 번에 반영하고, docx는 원본을 고치지 않고 수정 목록(원문 → 수정)을 낸다.
 - **prompt-review**
   - 실행 엔진이 지적마다 실제 문제인지 판단한다: 문서의 다른 부분·참조 파일·저장소 규칙으로 이미 해결된 것은 근거(`파일:줄`)와 함께 "반려", 실제 문제면 "수용"(수정안 그대로 또는 다듬어서).
   - `contradiction`은 어느 쪽 규칙을 남길지가 사용자 결정이므로 항목별로 묻는다. 그 밖의 수용 항목은 심각도 순 수정안 목록을 보여 주고 사용자 확인 뒤 한 번에 반영한다.
@@ -217,7 +221,7 @@ docx 대상은 먼저 텍스트로 뽑는다. md·txt는 그대로 복사한다.
 - ja-review: 종류별 지적 수(typo·style 등), 표현 반영 n건 / 의미 변경(사용자 판단) n건 / 반려 n건, 코드 대조 결과, `overall` 총평.
 - fact-check: 주장별 표(id · 주장 · 작성 쪽 · 검토 쪽 · 출처 중복 여부 · 최종 판정 · 근거 URL), 확인 불가 목록.
 - translate: 언어 방향, 번역 주체(실행 엔진/`--translation` 제공), 종류별 지적 수와 반영·반려·되돌림 수, 반영 후 `align` 결과, 남은 확인 표시 수, `overall` 총평, 최종 번역본 경로.
-- doc-review: 종류·심각도별 지적 수, 지적별 표(id · 종류 · 심각도 · 위치(인용 일부) · 문제 · 수정 제안 · 실행 엔진 판정(수용/반려/확인 필요)과 근거·재계산 결과), `overall` 총평.
+- doc-review: 종류·심각도별 지적 수, 지적별 표(id · 종류 · 심각도 · 위치(인용 일부) · 문제 · 수정 제안 · 실행 엔진 판정(수용/반려/확인 필요)과 근거·재계산 결과), `overall` 총평. 일본어 표현 옵션이면 표현 지적은 표에서 빼고 ja-review처럼 종류별 수와 표현 반영 n건 / 의미 변경(사용자 판단) n건 / 반려 n건을 따로 적는다.
 - prompt-review: 대상 파일, 종류·심각도별 지적 수, 지적별 표(id · 종류 · 심각도 · 인용 위치 · 수용/반려와 근거), 반영한 파일과 변경 요지, `overall` 총평.
 - 송신 전 검사 결과(검출 건수와 사용자 선택), 형식 재요청 횟수.
 - 작업 폴더 경로. 임시 파일 삭제는 사용자가 요청할 때만 한다.
