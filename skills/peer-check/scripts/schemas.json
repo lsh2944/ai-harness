@@ -86,6 +86,30 @@
       "overall": {"type": "string"}
     }
   },
+  "doc-review-ja": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["mode", "items", "overall"],
+    "properties": {
+      "mode": {"type": "string", "enum": ["doc-review"]},
+      "items": {"type": "array", "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "category", "severity", "quotes", "problem", "suggestion", "meaning_change"],
+        "properties": {
+          "id": {"type": "integer"},
+          "category": {"type": "string", "enum": ["missing", "error", "data_mismatch", "unclear", "other",
+                                                  "typo", "style", "keigo", "terminology", "grammar"]},
+          "severity": {"type": "string", "enum": ["high", "medium", "low"]},
+          "quotes": {"type": "array", "items": {"type": "string"}},
+          "problem": {"type": "string"},
+          "suggestion": {"type": "string"},
+          "meaning_change": {"type": "boolean"}
+        }
+      }},
+      "overall": {"type": "string"}
+    }
+  },
   "prompt-review": {
     "type": "object",
     "additionalProperties": false,

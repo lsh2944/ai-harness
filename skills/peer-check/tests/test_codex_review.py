@@ -102,10 +102,33 @@ class CodexReviewTest(unittest.TestCase):
         self.run_main()
         # 一時ファイルは消えるので、渡したスキーマの中身ではなく codex_review の定義を確かめる
         schemas = json.loads((SCRIPTS / 'schemas.json').read_text(encoding='utf-8'))
-        self.assertEqual(set(schemas), set(codex_review.MODES))
-        for mode, schema in schemas.items():
-            self.assertEqual(schema['properties']['mode']['enum'], [mode])
+        self.assertEqual(set(schemas), set(codex_review.MODES) | {'doc-review-ja'})
+        for key, schema in schemas.items():
+            self.assertEqual(schema['properties']['mode']['enum'], [key.removesuffix('-ja')])
             self.assertFalse(schema['additionalProperties'])
+
+    def test_ja_schema_extends_doc_review_only(self):
+        # 日本語表現オプションのスキーマは doc-review に表現の種類と meaning_change を足しただけで、検査器と種類が一致する
+        sys.path.insert(0, str(SCRIPTS))
+        import validate
+        schemas = json.loads((SCRIPTS / 'schemas.json').read_text(encoding='utf-8'))
+        base, ja = (schemas[k]['properties']['items']['items'] for k in ('doc-review', 'doc-review-ja'))
+        self.assertEqual(set(base['properties']['category']['enum']), validate.DOC_CATEGORIES)
+        self.assertEqual(set(ja['properties']['category']['enum']),
+                         validate.DOC_CATEGORIES | validate.EXPRESSION_CATEGORIES)
+        self.assertEqual(ja['required'], base['required'] + ['meaning_change'])
+        self.assertEqual({k: v for k, v in ja['properties'].items() if k not in ('category', 'meaning_change')},
+                         {k: v for k, v in base['properties'].items() if k != 'category'})
+        self.assertEqual(codex_review.schema_key('doc-review', True), 'doc-review-ja')
+        self.assertEqual(codex_review.schema_key('doc-review', False), 'doc-review')
+
+    def test_ja_flag_records_and_rejects_other_modes(self):
+        code, out, _ = self.run_main('--ja')
+        self.assertEqual(code, 0, out)
+        self.assertTrue(json.loads((self.out / 'run.json').read_text(encoding='utf-8'))['ja'])
+        code, _, err = self.run_main('--ja', mode='prompt-review')
+        self.assertEqual(code, 1)
+        self.assertIn('--ja', err)
 
     def test_tool_event_stops_run(self):
         os.environ['FAKE_MODE'] = 'tool'

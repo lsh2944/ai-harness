@@ -492,6 +492,79 @@ class DocReviewTest(Base):
         self.assertIn('--source', err)
 
 
+class DocReviewJaTest(Base):
+    """doc-review の日本語表現オプション（--ja）。"""
+
+    def setUp(self):
+        super().setUp()
+        self.source = self.write('doc.md', REPORT)
+
+    def content(self, **override):
+        item = {'id': 1, 'category': 'data_mismatch', 'severity': 'high',
+                'quotes': ['0.380%へ87.1%削減した', '0.380% | 85.0%削減'],
+                'problem': '87.1%와 85.0%가 다름', 'suggestion': '표를 고친다', 'meaning_change': False}
+        item.update(override)
+        return item
+
+    def expression(self, **override):
+        item = {'id': 2, 'category': 'style', 'severity': 'low', 'quotes': ['対象は14走行である'],
+                'problem': '문체', 'suggestion': '対象は14走行です', 'meaning_change': False}
+        item.update(override)
+        return item
+
+    def check(self, items, *extra):
+        path = self.write('r.md', fenced({'mode': 'doc-review', 'items': items, 'overall': 'ok'}))
+        return self.run_main('response', path, '--mode', 'doc-review', '--source', self.source, *extra)
+
+    def test_valid_combined_response(self):
+        code, out, _ = self.check([self.content(), self.expression(meaning_change=True)], '--ja')
+        self.assertEqual(code, 0, out)
+        self.assertIn('style 1', out)
+        self.assertIn('표현 지적 1건(의미 변경 1건)', out)
+
+    def test_expression_category_rejected_without_option(self):
+        item = {k: v for k, v in self.expression().items() if k != 'meaning_change'}
+        code, out, _ = self.check([item])
+        self.assertEqual(code, 2)
+        self.assertIn('"category"', out)
+
+    def test_meaning_change_required_for_all_items(self):
+        content = {k: v for k, v in self.content().items() if k != 'meaning_change'}
+        code, out, _ = self.check([content, self.expression(meaning_change='no')], '--ja')
+        self.assertEqual(code, 2)
+        self.assertIn('items[1]: "meaning_change"', out)
+        self.assertIn('items[2]: "meaning_change"', out)
+
+    def test_expression_needs_exactly_one_quote(self):
+        two = self.expression(quotes=['対象は14走行である', '0.380%へ87.1%削減した'])
+        code, out, _ = self.check([two], '--ja')
+        self.assertEqual(code, 2)
+        self.assertIn('인용 1개만', out)
+        # 内容の指摘は従来どおり複数引用できる
+        code, out, _ = self.check([self.content(category='unclear', severity='low')], '--ja')
+        self.assertEqual(code, 0, out)
+
+    def test_short_expression_quote_still_rejected(self):
+        code, out, _ = self.check([self.expression(quotes=['走行'])], '--ja')
+        self.assertEqual(code, 2)
+        self.assertIn('너무 짧습니다', out)
+
+    def test_ja_only_for_doc_review(self):
+        path = self.write('r.md', '{}')
+        code, _, err = self.run_main('response', path, '--mode', 'prompt-review', '--source', self.source, '--ja')
+        self.assertEqual(code, 1)
+        self.assertIn('--ja', err)
+
+    def test_sheet_shows_meaning_change_for_expression_only(self):
+        sheet = self.dir / 'sheet.md'
+        code, out, _ = self.check([self.content(), self.expression()], '--ja', '--sheet', str(sheet))
+        self.assertEqual(code, 0, out)
+        text = sheet.read_text(encoding='utf-8')
+        self.assertIn('## #1 · data_mismatch · high\n', text)
+        self.assertIn('## #2 · style · low · meaning_change=false\n', text)
+        self.assertIn('- suggestion: 対象は14走行です', text)
+
+
 def make_docx(path, body_xml):
     import zipfile
     ns = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" ' \

@@ -246,8 +246,14 @@ def build_request(mode, packet, errors, previous):
     return request + '\nBEGIN PACKET\n' + packet.rstrip('\n') + '\nEND PACKET\n'
 
 
-def run(mode, packet, out, timeout, codex, tag='', errors=None):
-    """Codex を 1 回呼ぶ。返り値は run.json に書く要約（status: ok|failed）。"""
+def schema_key(mode, ja):
+    """schemas.json のキー。doc-review の日本語表現オプションだけ別スキーマ（mode の値は doc-review のまま）。"""
+    return 'doc-review-ja' if ja else mode
+
+
+def run(mode, packet, out, timeout, codex, tag='', errors=None, ja=False):
+    """Codex を 1 回呼ぶ。返り値は run.json に書く要約（status: ok|failed）。
+    ja は doc-review の日本語表現オプション（表現の種類と meaning_change を足した出力スキーマを使う）。"""
     files = {key: out / name for key, name in names(tag).items()}
     previous = None
     if errors and files['response'].is_file():
@@ -260,7 +266,7 @@ def run(mode, packet, out, timeout, codex, tag='', errors=None):
     try:
         schemas = json.loads((HERE / 'schemas.json').read_text(encoding='utf-8'))
         schema_path, bundle, result_path = work / 'schema.json', work / 'empty', work / 'result.json'
-        schema_path.write_text(json.dumps(schemas[mode], ensure_ascii=False), encoding='utf-8')
+        schema_path.write_text(json.dumps(schemas[schema_key(mode, ja)], ensure_ascii=False), encoding='utf-8')
         bundle.mkdir()
         request_path = work / 'request.txt'
         request_path.write_text(build_request(mode, packet, errors, previous), encoding='utf-8')
@@ -326,7 +332,7 @@ def run(mode, packet, out, timeout, codex, tag='', errors=None):
         reason = f'runner error: {type(error).__name__}: {error}'
     finally:
         shutil.rmtree(work, ignore_errors=True)
-    summary = {'status': 'failed' if reason else 'ok', 'reason': reason, 'mode': mode, 'tag': tag or None,
+    summary = {'status': 'failed' if reason else 'ok', 'reason': reason, 'mode': mode, 'ja': ja, 'tag': tag or None,
                'elapsed_seconds': round(time.monotonic() - started, 1), 'usage': watch.usage if watch else None,
                'retry': bool(errors), 'response': files['response'].name if not reason else None}
     files['run'].write_text(json.dumps(summary, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
@@ -352,8 +358,11 @@ def main(argv=None):
     parser.add_argument('--errors', help='형식 재요청: validate.py 가 낸 오류 목록 파일')
     parser.add_argument('--timeout', type=int, default=900)
     parser.add_argument('--codex')
+    parser.add_argument('--ja', action='store_true', help='doc-review: 일본어 표현 검토 포함(템플릿 옵션 블록과 함께 사용)')
     try:
         args = parser.parse_args(argv)
+        if args.ja and args.mode != 'doc-review':
+            raise UsageError('--ja 는 doc-review 에서만 쓸 수 있습니다.')
         packet_path, out = Path(args.packet), Path(args.out)
         if not packet_path.is_file():
             raise UsageError(f'패킷 파일이 없습니다: {args.packet}')
@@ -371,7 +380,7 @@ def main(argv=None):
     except (OSError, UnicodeError, UsageError) as error:
         print(f'ERROR: {error}', file=sys.stderr)
         return 1
-    summary = run(args.mode, packet, out, args.timeout, codex, args.tag, errors)
+    summary = run(args.mode, packet, out, args.timeout, codex, args.tag, errors, args.ja)
     print(json.dumps(summary, ensure_ascii=False))
     return 0 if summary['status'] == 'ok' else 2
 

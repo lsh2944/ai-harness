@@ -7,7 +7,7 @@
   response <file> --mode fact-check [--claims <claims.json>]
   response <file> --mode translate --source <原文> --translation <訳文>
                                           貼り戻された応答の形式検査
-  response <file> --mode doc-review --source <文書>
+  response <file> --mode doc-review --source <文書> [--ja]（--ja: 日本語表現オプションの応答）
   response <file> --mode prompt-review --source <指針文書>
     追加オプション: --sheet <file>（通過時に検証シート: 指摘ごとの全一致位置と前後 1 行）、
     translate の --pairs <分割 pairs>（そのパケットの段落だけ許す）、
@@ -37,6 +37,8 @@ URL = re.compile(r'https?://\S+')
 CLAIM_ID = re.compile(r'C[0-9]+')
 PROMPT_KINDS = {'contradiction', 'ambiguity', 'gap', 'unverifiable', 'redundancy'}
 DOC_CATEGORIES = {'missing', 'error', 'data_mismatch', 'unclear', 'other'}
+# doc-review の日本語表現オプション（--ja）で足す表現の種類（ja-review の種類から other を除いたもの）
+EXPRESSION_CATEGORIES = {'typo', 'style', 'keigo', 'terminology', 'grammar'}
 SEVERITIES = {'high', 'medium', 'low'}
 W_NS = '{http://schemas.openxmlformats.org/wordprocessingml/2006/main}'
 MC_FALLBACK = '{http://schemas.openxmlformats.org/markup-compatibility/2006}Fallback'
@@ -659,10 +661,25 @@ def check_prompt_review(data, source_text):
                               ('problem', 'scenario', 'suggestion'))
 
 
-def check_doc_review(data, source_text):
+def check_doc_review(data, source_text, ja=False):
     # データ不整合は食い違う 2 か所を両方引用させる
-    return check_quoted_items(data, source_text, 'doc-review', 'category', DOC_CATEGORIES, 'data_mismatch',
-                              ('problem', 'suggestion'))
+    kinds = DOC_CATEGORIES | EXPRESSION_CATEGORIES if ja else DOC_CATEGORIES
+    errors = check_quoted_items(data, source_text, 'doc-review', 'category', kinds, 'data_mismatch',
+                                ('problem', 'suggestion'))
+    if not ja or not isinstance(data, dict) or not isinstance(data.get('items'), list):
+        return errors
+    # 日本語表現オプション: 全指摘に meaning_change、表現の指摘は直す範囲の引用 1 個だけ（suggestion はその修正文）
+    for index, item in enumerate(data['items'], 1):
+        if not isinstance(item, dict):
+            continue
+        where = f'items[{index}]'
+        if not isinstance(item.get('meaning_change'), bool):
+            errors.append(f'{where}: "meaning_change" 는 true/false 여야 합니다.')
+        quotes = item.get('quotes')
+        if isinstance(item.get('category'), str) and item['category'] in EXPRESSION_CATEGORIES \
+                and isinstance(quotes, list) and len(quotes) != 1:
+            errors.append(f'{where}: 표현 지적은 고칠 범위의 인용 1개만 씁니다(지금 {len(quotes)}개).')
+    return errors
 
 
 def check_quoted_items(data, source_text, mode, kind_key, kinds, two_quote_kind, text_keys):
@@ -739,7 +756,7 @@ def location_block(locator, quote, offset=0):
     return lines
 
 
-def sheet_text(mode, data, source_text=None, translation_text=None, claims=None, claim_sources=None):
+def sheet_text(mode, data, source_text=None, translation_text=None, claims=None, claim_sources=None, ja=False):
     """形式検査を通った応答の検証シート（実行エンジンが原文全体を読み直さずに指摘を確かめるための資料）。"""
     out = [f'# 검증 시트 ({mode})', '',
            '형식 검사를 통과한 응답의 지적별 내용·위치·문맥이다. 줄 번호는 검사에 준 파일 기준이다. '
@@ -769,7 +786,10 @@ def sheet_text(mode, data, source_text=None, translation_text=None, claims=None,
     for item in data['items']:
         if mode in ('doc-review', 'prompt-review'):
             kind = item['category'] if mode == 'doc-review' else item['kind']
-            out.append(f'## #{item["id"]} · {kind} · {item["severity"]}')
+            # 日本語表現の指摘は ja-review と同じく meaning_change を見出しに出す
+            change = f' · meaning_change={str(item["meaning_change"]).lower()}' \
+                if ja and kind in EXPRESSION_CATEGORIES else ''
+            out.append(f'## #{item["id"]} · {kind} · {item["severity"]}{change}')
             keys = ('problem', 'scenario', 'suggestion') if mode == 'prompt-review' else ('problem', 'suggestion')
             out += [f'- {key}: {item[key]}' for key in keys]
             for number, quote in enumerate(item['quotes'], 1):
@@ -793,14 +813,19 @@ def sheet_text(mode, data, source_text=None, translation_text=None, claims=None,
     return '\n'.join(out)
 
 
-def summarize(mode, data):
+def summarize(mode, data, ja=False):
     if mode in ('prompt-review', 'doc-review'):
         items = data['items']
         key = 'kind' if mode == 'prompt-review' else 'category'
         high = sum(1 for i in items if i['severity'] == 'high')
         counts = Counter(i[key] for i in items)
         detail = ', '.join(f'{k} {v}' for k, v in sorted(counts.items()))
-        return f'OK {mode}: 지적 {len(items)}건 (high {high}건{", " + detail if detail else ""})'
+        line = f'OK {mode}: 지적 {len(items)}건 (high {high}건{", " + detail if detail else ""})'
+        if ja:
+            expression = [i for i in items if i[key] in EXPRESSION_CATEGORIES]
+            changed = sum(1 for i in expression if i['meaning_change'])
+            line += f' · 표현 지적 {len(expression)}건(의미 변경 {changed}건)'
+        return line
     if mode == 'translate':
         items = data['items']
         changed = sum(1 for i in items if i['meaning_change'])
@@ -840,6 +865,8 @@ def main(argv=None):
     response.add_argument('--claim-sources', help='fact-check: 작성 쪽 출처 JSON(같은 URL을 출처 중복으로 표시)')
     response.add_argument('--pairs', help='translate: 나눠 보낸 패킷의 pairs 파일(그 패킷의 문단만 허용)')
     response.add_argument('--sheet', help='통과 시 지적별 위치·문맥을 적은 검증 시트를 쓸 파일')
+    response.add_argument('--ja', action='store_true',
+                          help='doc-review: 일본어 표현 옵션 응답(표현 종류·meaning_change 허용)')
     extract = sub.add_parser('extract', help='docx 본문·표를 텍스트로 추출')
     extract.add_argument('docx')
     extract.add_argument('--out', required=True, help='추출한 텍스트를 쓸 파일')
@@ -893,6 +920,8 @@ def main(argv=None):
         required = {'translate': {'source', 'translation'}, 'doc-review': {'source'}, 'prompt-review': {'source'}}
         if args.sheet and args.mode == 'ja-review':
             required['ja-review'] = {'source'}  # 位置を示すには原文が要る
+        if args.ja and args.mode != 'doc-review':
+            raise UsageError('--ja 는 doc-review 에서만 쓸 수 있습니다.')
         given = {k for k in ('source', 'translation', 'claims', 'claim_sources', 'pairs') if getattr(args, k)}
         extra = given - allowed[args.mode]
         if extra:
@@ -937,7 +966,7 @@ def main(argv=None):
     elif args.mode == 'ja-review':
         errors = check_ja_review(data, source)
     elif args.mode == 'doc-review':
-        errors = check_doc_review(data, source)
+        errors = check_doc_review(data, source, args.ja)
     elif args.mode == 'prompt-review':
         errors = check_prompt_review(data, source)
     else:
@@ -951,11 +980,11 @@ def main(argv=None):
         # シートを書けてから通過を表示する（書けなければ終了コード 1 で、通過の表示は出さない）
         try:
             write_atomic(Path(args.sheet), sheet_text(args.mode, data, source_text, translation_text, claims,
-                                                      claim_sources) + '\n')
+                                                      claim_sources, args.ja) + '\n')
         except OSError as error:
             print(f'ERROR: 검증 시트를 쓰지 못했습니다: {error}', file=sys.stderr)
             return 1
-    print(summarize(args.mode, data))
+    print(summarize(args.mode, data, args.ja))
     if claim_sources is not None:
         shared = shared_sources(data, claim_sources)
         if shared:
