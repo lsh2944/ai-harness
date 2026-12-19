@@ -54,7 +54,7 @@ QUOTE_KEEP = re.compile(r'[^\s*`]')
 SPACE_KEEP = re.compile(r'\S')
 # pairs.md の段落見出し（aligned_text の出力形式）
 PAIR_HEADER = re.compile(r'^=== (P[1-9][0-9]{0,8}) ===\n--- 원문 ---$', re.M)
-# prompt-review の複数ファイル見出し（SKILL.md 2 節の連結形式。見出しの次の行からファイル内容）
+# prompt-review の複数ファイル見出し（modes/prompt-review.md「準備（2節）」の連結形式。見出しの次の行からファイル内容）
 FILE_HEADER = re.compile(r'=== FILE: (\S(?:[^\n]{0,1022}\S)?) ===')
 # 検証シートの上限（計画で承認済み）: 文脈 1 行の文字数、1 引用あたり列挙する一致位置
 SHEET_LINE_CHARS = 300
